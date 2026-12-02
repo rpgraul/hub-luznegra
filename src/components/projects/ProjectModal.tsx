@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Check } from 'lucide-react'
-import { toast, Button } from '@heroui/react'
+import { toast, Button, Dropdown } from '@heroui/react'
 import {
   createProject,
   updateProject,
@@ -237,18 +237,63 @@ export default function ProjectModal({
             {folders.length > 0 && (
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">Pasta</label>
-                <select
-                  value={folderId ?? ''}
-                  onChange={(e) => setFolderId(e.target.value || null)}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none shadow-2xs"
-                >
-                  <option value="">Sem pasta (raiz)</option>
-                  {folders.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
+                {(() => {
+                  const selectedFolder = folderId
+                    ? folders.find((f) => f.id === folderId) ?? null
+                    : null
+                  return (
+                    <Dropdown.Root>
+                      <Dropdown.Trigger aria-label="Selecionar pasta" className="w-full">
+                        <span className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground shadow-2xs transition hover:border-primary/60">
+                          <span className="flex min-w-0 items-center gap-2 truncate">
+                            {selectedFolder ? (
+                              <>
+                                <i
+                                  className="fa-solid fa-folder text-xs shrink-0"
+                                  style={{ color: selectedFolder.color || '#7b68ee' }}
+                                />
+                                <span className="truncate font-medium">{selectedFolder.name}</span>
+                              </>
+                            ) : (
+                              <>
+                                <i className="fa-solid fa-layer-group text-xs text-muted-foreground shrink-0" />
+                                <span className="truncate text-muted-foreground">Sem pasta (raiz)</span>
+                              </>
+                            )}
+                          </span>
+                          <i className="fa-solid fa-chevron-down text-[10px] text-muted-foreground shrink-0" />
+                        </span>
+                      </Dropdown.Trigger>
+                      <Dropdown.Popover className="min-w-[260px]">
+                        <Dropdown.Menu aria-label="Pastas">
+                          <Dropdown.Item key="__none" onAction={() => setFolderId(null)}>
+                            <div className="flex w-full items-center justify-between gap-2 text-xs">
+                              <span className="flex items-center gap-2 text-muted-foreground">
+                                <i className="fa-solid fa-layer-group text-xs w-3.5 text-center" />
+                                <span>Sem pasta (raiz)</span>
+                              </span>
+                              {folderId === null && <Check className="size-3.5 text-primary" />}
+                            </div>
+                          </Dropdown.Item>
+                          {folders.map((f) => (
+                            <Dropdown.Item key={f.id} onAction={() => setFolderId(f.id)}>
+                              <div className="flex w-full items-center justify-between gap-2 text-xs">
+                                <span className="flex min-w-0 items-center gap-2 truncate">
+                                  <i
+                                    className="fa-solid fa-folder text-xs w-3.5 text-center shrink-0"
+                                    style={{ color: f.color || '#7b68ee' }}
+                                  />
+                                  <span className="truncate font-medium">{f.name}</span>
+                                </span>
+                                {folderId === f.id && <Check className="size-3.5 shrink-0 text-primary" />}
+                              </div>
+                            </Dropdown.Item>
+                          ))}
+                        </Dropdown.Menu>
+                      </Dropdown.Popover>
+                    </Dropdown.Root>
+                  )
+                })()}
               </div>
             )}
 
