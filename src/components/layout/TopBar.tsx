@@ -36,6 +36,8 @@ interface TopBarProps {
   onOpenNewTask?: () => void
   hideDoneTasks?: boolean
   onHideDoneChange?: (hide: boolean) => void
+  searchQuery?: string
+  onClearSearch?: () => void
 }
 
 const HOLD_DELAY = 450
@@ -53,6 +55,8 @@ export default function TopBar({
   onOpenNewTask,
   hideDoneTasks = false,
   onHideDoneChange,
+  searchQuery = '',
+  onClearSearch,
 }: TopBarProps) {
   const [savePresetOpen, setSavePresetOpen] = useState(false)
   const [presetName, setPresetName] = useState('')
@@ -109,7 +113,22 @@ export default function TopBar({
           <i className="fa-solid fa-chevron-right text-[9px] text-muted-foreground/60" />
         </div>
         <div className="flex items-center gap-1.5 font-bold text-foreground">
-          {activeProject ? (
+          {searchQuery.trim() ? (
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-primary/10 px-2 py-0.5 text-primary">
+              <i className="fa-solid fa-magnifying-glass text-[10px]" />
+              <span>Busca: “{searchQuery.trim()}”</span>
+              {onClearSearch && (
+                <button
+                  type="button"
+                  onClick={onClearSearch}
+                  title="Limpar busca"
+                  className="ml-0.5 flex size-4 items-center justify-center rounded hover:bg-primary/20 cursor-pointer"
+                >
+                  <i className="fa-solid fa-xmark text-[10px]" />
+                </button>
+              )}
+            </span>
+          ) : activeProject ? (
             <>
               <span
                 className="size-2 rounded-full"

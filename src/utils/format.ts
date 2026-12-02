@@ -23,6 +23,19 @@ export function formatDate(iso: string): string {
   return `${d}/${m}/${y}`
 }
 
+const WEEKDAYS_SHORT_PT = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb']
+
+/** Formata YYYY-MM-DD com dia da semana abreviado: "ter, 02/12/2026". */
+export function formatDateWithWeekday(iso: string | null | undefined): string {
+  if (!iso) return '— sem data —'
+  const parts = iso.split('-').map(Number)
+  if (parts.length !== 3 || parts.some((n) => isNaN(n))) return formatDate(iso)
+  const [year, month, day] = parts
+  const d = new Date(year, month - 1, day, 0, 0, 0, 0)
+  const weekday = WEEKDAYS_SHORT_PT[d.getDay()] ?? ''
+  return `${weekday}, ${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`
+}
+
 export function formatDateTime(iso: string): string {
   const date = new Date(iso)
   const dd = String(date.getDate()).padStart(2, '0')

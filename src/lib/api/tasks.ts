@@ -75,9 +75,9 @@ export async function fetchTasks(
     return false
   }
 
-  // Colaborador SEMPRE vê apenas o que está marcado ou filhas de tarefas marcadas
+  // Colaborador: a RLS 0033 já filtra por Pasta -> Projeto -> Tarefa (+ subtarefas)
   if (isCollaborator) {
-    return allTasks.filter(isAssignedOrChildOfAssigned)
+    return allTasks
   }
 
   if (showAll) {

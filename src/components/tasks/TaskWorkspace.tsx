@@ -27,16 +27,23 @@ import {
   type LayoutState,
   type ViewLayout,
 } from '@/lib/layout'
+import { extractLexicalText } from '@/utils/lexical'
+import { filterTasksFamily } from '@/utils/taskFilter'
+import { DEFAULT_STATUS_CONFIGS, resolveProjectStatuses } from '@/utils/status'
 import type {
   DefaultView,
   Json,
+  KanbanStatusConfig,
   Project,
+  ProjectFolder,
   Task,
 } from '@/types/database'
 
 interface TaskWorkspaceProps {
   initialTaskId?: string
   projects: Project[]
+  folders?: ProjectFolder[]
+  searchQuery?: string
   showAllTasks: boolean
   hideDoneTasks?: boolean
   layout: LayoutState
@@ -113,6 +120,8 @@ function ResizeHandle({
 export default function TaskWorkspace({
   initialTaskId,
   projects,
+  folders = [],
+  searchQuery = '',
   showAllTasks,
   hideDoneTasks = false,
   layout,
@@ -138,12 +147,38 @@ export default function TaskWorkspace({
   const { tasks } = tasksApi
   const { memberOf } = useProjectMembers(activeProjectId)
 
-  // Conjunto exibido: base (projeto + concluídas) ∩ modo foco.
-  // No foco valem as duas regras abaixo:
-  //  - a tarefa focada e TODOS os descendentes aparecem, inclusive concluídos
-  //    (o foco serve justamente para ver a árvore inteira da tarefa);
-  //  - o filtro de projeto deixa de valer, senão trocar/excluir o projeto
-  //    esconderia a tarefa que o usuário está tentando focar.
+  const normalizedSearch = searchQuery.trim().toLowerCase()
+  const isSearching = normalizedSearch.length > 0
+
+  const projectNameById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p.name.toLowerCase()])),
+    [projects],
+  )
+
+  const activeStatuses = useMemo<KanbanStatusConfig[]>(() => {
+    if (activeProjectId && !isSearching) {
+      const proj = projects.find((p) => p.id === activeProjectId) ?? null
+      const folder = proj?.folder_id
+        ? folders.find((f) => f.id === proj.folder_id) ?? null
+        : null
+      return resolveProjectStatuses(proj, folder)
+    }
+    const map = new Map<string, KanbanStatusConfig>()
+    for (const st of DEFAULT_STATUS_CONFIGS) map.set(st.id, st)
+    for (const f of folders) {
+      for (const st of f.kanban_statuses ?? []) {
+        if (!map.has(st.id)) map.set(st.id, st)
+      }
+    }
+    for (const p of projects) {
+      for (const st of p.kanban_statuses ?? []) {
+        if (!map.has(st.id)) map.set(st.id, st)
+      }
+    }
+    return [...map.values()]
+  }, [activeProjectId, isSearching, projects, folders])
+
+  // Conjunto exibido: base (busca ou projeto + concluídas) ∩ modo foco.
   const visibleTasks = useMemo(() => {
     if (focusedTaskId) {
       const byParent = new Map<string | null, Task[]>()
@@ -167,14 +202,27 @@ export default function TaskWorkspace({
       return focused
     }
     let list = tasks
-    if (activeProjectId) {
+    if (isSearching) {
+      list = filterTasksFamily(list, (task) => {
+        if (task.title.toLowerCase().includes(normalizedSearch)) return true
+        if ((task.tags ?? []).some((tag) => tag.toLowerCase().includes(normalizedSearch))) return true
+        if ((task.categories ?? []).some((cat) => cat.toLowerCase().includes(normalizedSearch))) return true
+        if (task.codigo_pedido?.toLowerCase().includes(normalizedSearch)) return true
+        if (task.codigo_rastreio?.toLowerCase().includes(normalizedSearch)) return true
+        if (task.nome_cliente?.toLowerCase().includes(normalizedSearch)) return true
+        if (task.email_remetente?.toLowerCase().includes(normalizedSearch)) return true
+        if (task.project_id && projectNameById.get(task.project_id)?.includes(normalizedSearch)) return true
+        const descText = extractLexicalText(task.description).toLowerCase()
+        return descText.includes(normalizedSearch)
+      })
+    } else if (activeProjectId) {
       list = list.filter((task) => task.project_id === activeProjectId)
     }
     if (hideDoneTasks) {
       list = list.filter((task) => task.status !== 'done')
     }
     return list
-  }, [tasks, activeProjectId, hideDoneTasks, focusedTaskId])
+  }, [tasks, activeProjectId, hideDoneTasks, focusedTaskId, isSearching, normalizedSearch, projectNameById])
 
   const focusedTask = useMemo(
     () => (focusedTaskId ? tasks.find((t) => t.id === focusedTaskId) ?? null : null),
@@ -366,6 +414,7 @@ export default function TaskWorkspace({
             tasks={visibleTasks}
             projects={projects}
             activeProjectId={activeProjectId}
+            statuses={activeStatuses}
             onOpenTask={openTask}
             updateTask={tasksApi.updateTask}
             moveTaskStatus={tasksApi.moveTaskStatus}
@@ -381,8 +430,9 @@ export default function TaskWorkspace({
         return (
           <KanbanView
             tasks={visibleTasks}
-            projectId={activeProjectId}
+            projectId={isSearching ? null : activeProjectId}
             projects={projects}
+            statuses={activeStatuses}
             currentUserId={user!.id}
             onOpenTask={openTask}
             onOpenNewTask={() => openNewTask()}
@@ -399,12 +449,16 @@ export default function TaskWorkspace({
           <ListView
             tasks={visibleTasks}
             projects={projects}
-            grouped={!activeProjectId && !focusedTaskId}
-            activeProjectId={activeProjectId}
+            grouped={(!activeProjectId || isSearching) && !focusedTaskId}
+            activeProjectId={isSearching ? null : activeProjectId}
+            statuses={activeStatuses}
+            currentUserId={user!.id}
             onOpenTask={openTask}
             memberOf={memberOf}
             moveTaskStatus={tasksApi.moveTaskStatus}
             updateTask={tasksApi.updateTask}
+            createTask={tasksApi.createTask}
+            reorderMany={tasksApi.reorderMany}
             deleteTask={tasksApi.deleteTask}
           />
         )
@@ -413,6 +467,8 @@ export default function TaskWorkspace({
           <CalendarView
             tasks={visibleTasks}
             projects={projects}
+            activeProjectId={isSearching ? null : activeProjectId}
+            statuses={activeStatuses}
             memberOf={memberOf}
             onOpenTask={openTask}
             onSelectSlot={openNewTask}
@@ -490,6 +546,7 @@ export default function TaskWorkspace({
           autoOpenChatKey={chatKey}
           projectId={activeProjectId}
           projects={projects}
+          statuses={activeStatuses}
           creator={{
             currentUserId: user!.id,
             createTask: tasksApi.createTask,

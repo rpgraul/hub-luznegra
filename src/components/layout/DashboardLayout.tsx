@@ -6,6 +6,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { usePreferences } from '@/hooks/usePreferences'
 import { useTasks } from '@/hooks/useTasks'
 import { listProjects } from '@/lib/api/projects'
+import { listFolders } from '@/lib/api/folders'
 import {
   addViewToLayout,
   loadLayout,
@@ -17,7 +18,7 @@ import {
   type LayoutState,
   type SavedPreset,
 } from '@/lib/layout'
-import type { DefaultView, Project } from '@/types/database'
+import type { DefaultView, Project, ProjectFolder } from '@/types/database'
 import TopBar from '@/components/layout/TopBar'
 import Sidebar from '@/components/layout/Sidebar'
 import TaskWorkspace from '@/components/tasks/TaskWorkspace'
@@ -25,6 +26,7 @@ import LinksView from '@/components/links/LinksView'
 import DocumentsView from '@/components/documents/DocumentsView'
 import VendorsView from '@/components/vendors/VendorsView'
 import ProjectModal from '@/components/projects/ProjectModal'
+import FolderModal from '@/components/projects/FolderModal'
 import AIAssistantModal from '@/components/ai/AIAssistantModal'
 import NewTaskModal, { type NewTaskInput } from '@/components/tasks/NewTaskModal'
 import UserManagementDrawer from '@/components/admin/UserManagementDrawer'
@@ -51,6 +53,11 @@ export default function DashboardLayout({
   const { preferences, setView, setProject, setShowAll, setHideDone } = usePreferences()
   const queryClient = useQueryClient()
   const [projectModalOpen, setProjectModalOpen] = useState(false)
+  const [projectModalTab, setProjectModalTab] = useState<'geral' | 'kanban'>('geral')
+  const [projectDefaultFolderId, setProjectDefaultFolderId] = useState<string | null>(null)
+  const [folderModalOpen, setFolderModalOpen] = useState(false)
+  const [editingFolder, setEditingFolder] = useState<ProjectFolder | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
   const [archivedModalOpen, setArchivedModalOpen] = useState(false)
   const [trashModalOpen, setTrashModalOpen] = useState(false)
   const [editingProject, setEditingProject] = useState<Project | null>(null)
@@ -135,7 +142,30 @@ export default function DashboardLayout({
     enabled: !!user,
   })
 
+  const { data: folders = [] } = useQuery({
+    queryKey: ['folders'],
+    queryFn: listFolders,
+    enabled: !!user,
+  })
+
+  useEffect(() => {
+    function handleEditProjectKanban(e: Event) {
+      const pid = (e as CustomEvent<{ projectId: string }>).detail?.projectId
+      const proj = projects.find((p) => p.id === pid)
+      if (!proj) return
+      setEditingProject(proj)
+      setProjectDefaultFolderId(proj.folder_id ?? null)
+      setProjectModalTab('kanban')
+      setProjectModalOpen(true)
+    }
+    window.addEventListener('hub:edit-project-kanban', handleEditProjectKanban)
+    return () => {
+      window.removeEventListener('hub:edit-project-kanban', handleEditProjectKanban)
+    }
+  }, [projects])
+
   function handleProjectChange(projectId: string | null) {
+    setSearchQuery('')
     setProject(projectId)
     if (activeTab !== 'tasks') {
       handleSelectTab('tasks')
@@ -240,15 +270,26 @@ export default function DashboardLayout({
       {/* ClickUp-style Left Sidebar */}
       <Sidebar
         projects={projects}
+        folders={folders}
         activeProjectId={preferences?.active_project_id ?? null}
         onProjectChange={handleProjectChange}
-        onCreateProject={() => {
+        onCreateProject={(folderId = null) => {
           setEditingProject(null)
+          setProjectDefaultFolderId(folderId)
           setProjectModalOpen(true)
         }}
         onEditProject={(p) => {
           setEditingProject(p)
+          setProjectDefaultFolderId(p.folder_id ?? null)
           setProjectModalOpen(true)
+        }}
+        onCreateFolder={() => {
+          setEditingFolder(null)
+          setFolderModalOpen(true)
+        }}
+        onEditFolder={(f) => {
+          setEditingFolder(f)
+          setFolderModalOpen(true)
         }}
         onOpenArchivedProjects={() => {
           if (isCollaborator) return
@@ -263,6 +304,13 @@ export default function DashboardLayout({
         onOpenAi={() => setAiModalOpen(true)}
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
+        searchQuery={searchQuery}
+        onSearchChange={(q) => {
+          setSearchQuery(q)
+          if (q.trim() && activeTab !== 'tasks') {
+            handleSelectTab('tasks')
+          }
+        }}
       />
 
       {/* Main Workspace Area */}
@@ -288,6 +336,8 @@ export default function DashboardLayout({
               onOpenNewTask={() => setCreateTaskOpen(true)}
               hideDoneTasks={preferences?.hide_done_tasks ?? false}
               onHideDoneChange={setHideDone}
+              searchQuery={searchQuery}
+              onClearSearch={() => setSearchQuery('')}
             />
 
             <main className="flex-1 min-h-0 overflow-hidden">
@@ -295,6 +345,8 @@ export default function DashboardLayout({
                 <TaskWorkspace
                   initialTaskId={initialTaskId}
                   projects={projects}
+                  folders={folders}
+                  searchQuery={searchQuery}
                   showAllTasks={preferences?.show_all_tasks ?? false}
                   hideDoneTasks={preferences?.hide_done_tasks ?? false}
                   layout={layout}
@@ -310,11 +362,42 @@ export default function DashboardLayout({
         open={projectModalOpen}
         onOpenChange={(open) => {
           setProjectModalOpen(open)
-          if (!open) setEditingProject(null)
+          if (!open) {
+            setEditingProject(null)
+            setProjectDefaultFolderId(null)
+            setProjectModalTab('geral')
+          }
         }}
         project={editingProject}
+        folders={folders}
+        defaultFolderId={projectDefaultFolderId}
+        initialTab={projectModalTab}
         onSaved={handleProjectSaved}
         onDeleted={handleProjectDeleted}
+      />
+
+      <FolderModal
+        open={folderModalOpen}
+        onOpenChange={(open) => {
+          setFolderModalOpen(open)
+          if (!open) setEditingFolder(null)
+        }}
+        folder={editingFolder}
+        projectCount={
+          editingFolder
+            ? projects.filter((p) => p.folder_id === editingFolder.id).length
+            : 0
+        }
+        onSaved={() => {
+          void queryClient.invalidateQueries({ queryKey: ['folders'] })
+          void queryClient.invalidateQueries({ queryKey: ['projects'] })
+          setEditingFolder(null)
+        }}
+        onDeleted={() => {
+          void queryClient.invalidateQueries({ queryKey: ['folders'] })
+          void queryClient.invalidateQueries({ queryKey: ['projects'] })
+          setEditingFolder(null)
+        }}
       />
 
       <ArchivedProjectsModal

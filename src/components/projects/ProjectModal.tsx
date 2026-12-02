@@ -11,7 +11,8 @@ import {
 import { useProjectMembers } from '@/hooks/useProjectMembers'
 import { useAuth } from '@/hooks/useAuth'
 import { userColor } from '@/utils/colors'
-import type { Project } from '@/types/database'
+import KanbanStatusEditor from '@/components/projects/KanbanStatusEditor'
+import type { KanbanStatusConfig, Project, ProjectFolder } from '@/types/database'
 
 const PROJECT_COLORS = [
   '#7b68ee',
@@ -30,6 +31,9 @@ interface ProjectModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   project?: Project | null
+  folders?: ProjectFolder[]
+  defaultFolderId?: string | null
+  initialTab?: 'geral' | 'kanban'
   onSaved: (project: Project) => void
   onDeleted?: (projectId: string) => void
 }
@@ -38,6 +42,9 @@ export default function ProjectModal({
   open,
   onOpenChange,
   project,
+  folders = [],
+  defaultFolderId = null,
+  initialTab = 'geral',
   onSaved,
   onDeleted,
 }: ProjectModalProps) {
@@ -45,9 +52,12 @@ export default function ProjectModal({
   const isCollaborator = user?.role === 'collaborator'
   const isEditing = !!project
   const { members: allUsers } = useProjectMembers(null)
+  const [tab, setTab] = useState<'geral' | 'kanban'>('geral')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [color, setColor] = useState(PROJECT_COLORS[0])
+  const [folderId, setFolderId] = useState<string | null>(null)
+  const [kanbanStatuses, setKanbanStatuses] = useState<KanbanStatusConfig[] | null>(null)
   const [selectedMembers, setSelectedMembers] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [confirmArchive, setConfirmArchive] = useState(false)
@@ -55,20 +65,29 @@ export default function ProjectModal({
 
   useEffect(() => {
     if (open) {
+      setTab(initialTab)
       if (project) {
         setName(project.name)
         setDescription(project.description ?? '')
         setColor(project.color || PROJECT_COLORS[0])
+        setFolderId(project.folder_id ?? null)
+        setKanbanStatuses(project.kanban_statuses ?? null)
         getProjectMemberIds(project.id).then(setSelectedMembers).catch(() => setSelectedMembers([]))
       } else {
         setName('')
         setDescription('')
         setColor(PROJECT_COLORS[0])
+        setFolderId(defaultFolderId)
+        setKanbanStatuses(null)
         setSelectedMembers([])
       }
       setConfirmArchive(false)
     }
-  }, [open, project])
+  }, [open, project, defaultFolderId, initialTab])
+
+  const inheritedFolderStatuses = folderId
+    ? folders.find((f) => f.id === folderId)?.kanban_statuses ?? undefined
+    : undefined
 
   if (!open) return null
 
@@ -90,6 +109,8 @@ export default function ProjectModal({
           name: name.trim(),
           description: description.trim() || null,
           color,
+          folder_id: folderId,
+          kanban_statuses: kanbanStatuses,
         })
         await setProjectMembers(project.id, selectedMembers)
         toast.success('Projeto atualizado com sucesso!')
@@ -100,6 +121,8 @@ export default function ProjectModal({
           name: name.trim(),
           description: description.trim() || null,
           color,
+          folder_id: folderId,
+          kanban_statuses: kanbanStatuses,
         })
         await setProjectMembers(created.id, selectedMembers)
         toast.success('Projeto criado com sucesso!')
@@ -166,8 +189,38 @@ export default function ProjectModal({
             </button>
           </div>
 
+          {/* Tabs */}
+          <div className="flex border-b border-border bg-muted/20 px-5 pt-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setTab('geral')}
+              className={`border-b-2 px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                tab === 'geral'
+                  ? 'border-primary text-primary'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <i className="fa-solid fa-sliders mr-1.5 text-[10px]" />
+              Geral
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('kanban')}
+              className={`border-b-2 px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                tab === 'kanban'
+                  ? 'border-primary text-primary'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <i className="fa-solid fa-columns mr-1.5 text-[10px]" />
+              Kanban (Status)
+            </button>
+          </div>
+
           {/* Form Body */}
           <form onSubmit={handleSubmit} className="p-5 space-y-4">
+            {tab === 'geral' ? (
+              <>
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-foreground">Nome do Projeto *</label>
               <input
@@ -181,13 +234,31 @@ export default function ProjectModal({
               />
             </div>
 
+            {folders.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Pasta</label>
+                <select
+                  value={folderId ?? ''}
+                  onChange={(e) => setFolderId(e.target.value || null)}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none shadow-2xs"
+                >
+                  <option value="">Sem pasta (raiz)</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-foreground">Descrição</label>
               <textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="O que este projeto abrange?"
-                rows={3}
+                rows={2}
                 className="w-full resize-none rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none shadow-2xs"
               />
             </div>
@@ -261,6 +332,19 @@ export default function ProjectModal({
                 )}
               </div>
             </div>
+              </>
+            ) : (
+              <KanbanStatusEditor
+                value={kanbanStatuses}
+                onChange={setKanbanStatuses}
+                baseStatuses={inheritedFolderStatuses}
+                inheritLabel={
+                  folderId
+                    ? 'Herdar da pasta'
+                    : 'Restaurar padrão'
+                }
+              />
+            )}
 
             {/* Footer */}
             <div className="flex items-center justify-between pt-3 border-t border-border">

@@ -412,11 +412,14 @@ EXTRAÇÃO DE DADOS:
 - urgencia: 'alta' (segurança/vulnerabilidade técnica, extravio ou danos graves), 'media' (atraso/dúvida de entrega/propostas de jogos), 'baixa' (dúvida geral)
 - precisa_abrir_pi_correios: true APENAS se for extravio ou atraso crítico onde cabe abertura de Pedido de Informação (PI) nos Correios.
 - codigo_rastreio: código no padrão Correios (ex: BR123456789BR, AA123456789BR) ou transportadora se citado (ou null).
-- codigo_pedido: número do pedido, ID do apoio no Catarse/Apoia.se ou referência da compra se citado (ou null).
+- codigo_pedido: OBRIGATÓRIO extrair o número do pedido, ID do apoio no Catarse/Apoia.se ou referência da compra sempre que citado no assunto ou corpo (ou null se realmente não existir).
+- nome_cliente: OBRIGATÓRIO extrair o nome completo do cliente/remetente quando identificado no corpo, assinatura ou cabeçalho From (ou null se realmente não existir).
 - nome_jogo: Título da obra ou jogo proposto (ex: "Casos Insólitos") se for proposta_jogo (ou null).
 - nome_autor: Nome do autor da obra se for proposta_jogo (ou null).
 - resumo_jogo: Síntese de 2 a 3 frases explicando o tema, gênero e mecânicas do jogo se for proposta_jogo (ou null).
-- titulo_tarefa: Título descritivo, objetivo e claro para o card do gestor de tarefas (se for proposta_jogo, formato: "Proposta: [Nome do Jogo] — [Nome do Autor]").
+- titulo_tarefa: Título descritivo, objetivo e claro para o card do gestor de tarefas:
+  * Se for proposta_jogo: "Proposta: [Nome do Jogo] — [Nome do Autor]".
+  * Para pós-venda/suporte: OBRIGATÓRIO incluir número do pedido e nome do cliente sempre que disponíveis, no formato "Pedido #[codigo_pedido] — [nome_cliente]: [assunto curto]" (ou "[nome_cliente]: [assunto curto]" se não houver pedido).
 - resumo_ia: Síntese direta de 1 a 2 linhas explicando o problema ou o cerne da proposta para o responsável.
 - motivo_decisao: Breve justificativa do porquê foi ignorado ou aprovado.
 
@@ -427,6 +430,7 @@ Responda ESTRITAMENTE em formato JSON com o seguinte schema:
   "titulo_tarefa": string,
   "categoria": "extravio" | "avaria" | "atraso" | "duvida" | "desenvolvimento" | "proposta_jogo" | "outro",
   "urgencia": "baixa" | "media" | "alta",
+  "nome_cliente": string | null,
   "nome_jogo": string | null,
   "nome_autor": string | null,
   "resumo_jogo": string | null,
@@ -747,19 +751,40 @@ function montarPayloadTarefa(params) {
     categories.push("Desenvolvimento");
   }
 
-  // 5. Descrição Lexical formatada
+  // 5. Garantir nome do cliente e número do pedido no título e campos
+  let nomeCliente = analise.nome_cliente ? String(analise.nome_cliente).trim() : "";
+  if (!nomeCliente && params.remetente) {
+    const m = String(params.remetente).match(/^([^<"]+?)\s*</);
+    if (m && m[1]) {
+      const candidate = m[1].replace(/["']/g, "").trim();
+      if (candidate && !candidate.includes("@")) nomeCliente = candidate;
+    }
+  }
+  const codigoPedido = analise.codigo_pedido ? String(analise.codigo_pedido).replace(/^#/, "").trim() : null;
+
+  let tituloFinal = analise.titulo_tarefa || `Atendimento: ${params.assunto.slice(0, 80)}`;
+  if (codigoPedido && !tituloFinal.includes(codigoPedido)) {
+    tituloFinal = `Pedido #${codigoPedido} — ${tituloFinal}`;
+  }
+  if (nomeCliente && !tituloFinal.toLowerCase().includes(nomeCliente.toLowerCase())) {
+    tituloFinal = codigoPedido
+      ? tituloFinal.replace(`Pedido #${codigoPedido} — `, `Pedido #${codigoPedido} — ${nomeCliente}: `)
+      : `${nomeCliente} — ${tituloFinal}`;
+  }
+
+  // 6. Descrição Lexical formatada
   const lexicalDesc = construirDescricaoLexical({
     resumo: analise.resumo_ia,
     remetente: params.remetente,
     assunto: params.assunto,
     codigoRastreio: analise.codigo_rastreio,
-    codigoPedido: analise.codigo_pedido,
+    codigoPedido: codigoPedido,
     piCorreios: analise.precisa_abrir_pi_correios,
     corpoOriginal: params.corpo
   });
 
   return {
-    title: analise.titulo_tarefa || `Atendimento: ${params.assunto.slice(0, 80)}`,
+    title: tituloFinal,
     project_id: CONFIG.PROJETO_ID || "00000000-0000-4000-a000-000000000501",
     status: "todo",
     priority: priority,
@@ -769,9 +794,10 @@ function montarPayloadTarefa(params) {
     due_date: dueDateIso,
     email_remetente: params.remetente,
     assunto_email: params.assunto,
+    nome_cliente: nomeCliente || null,
     categoria: analise.categoria || "outro",
     codigo_rastreio: analise.codigo_rastreio || null,
-    codigo_pedido: analise.codigo_pedido || null,
+    codigo_pedido: codigoPedido,
     urgencia: analise.urgencia || "media",
     precisa_abrir_pi_correios: Boolean(analise.precisa_abrir_pi_correios),
     status_correios: "pendente",

@@ -6,7 +6,13 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[]
 
-export type TaskStatus = 'uncertain' | 'backlog' | 'todo' | 'in_progress' | 'review' | 'financing' | 'funded' | 'done'
+export type BuiltInTaskStatus = 'uncertain' | 'backlog' | 'todo' | 'in_progress' | 'review' | 'financing' | 'funded' | 'done'
+export type TaskStatus = string
+export type KanbanStatusConfig = {
+  id: string
+  label: string
+  color: string
+}
 export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
 export type PosVendaCategoria = 'extravio' | 'avaria' | 'atraso' | 'duvida' | 'desenvolvimento' | 'proposta_jogo' | 'outro'
 export type PosVendaUrgencia = 'baixa' | 'media' | 'alta'
@@ -36,12 +42,31 @@ export type UserPreferences = {
   updated_at: string
 }
 
+export type ProjectFolder = {
+  id: string
+  name: string
+  color: string
+  kanban_statuses: KanbanStatusConfig[] | null
+  owner_id: string | null
+  order_index: number
+  created_at: string
+}
+
+export type FolderMember = {
+  id: string
+  folder_id: string
+  user_id: string
+  created_at: string
+}
+
 export type Project = {
   id: string
   name: string
   description: string | null
   color: string
   owner_id: string | null
+  folder_id?: string | null
+  kanban_statuses?: KanbanStatusConfig[] | null
   archived: boolean
   created_at: string
 }
@@ -76,6 +101,7 @@ export type Task = {
   categoria?: PosVendaCategoria | null
   codigo_rastreio?: string | null
   codigo_pedido?: string | null
+  nome_cliente?: string | null
   urgencia?: PosVendaUrgencia | null
   precisa_abrir_pi_correios?: boolean
   status_correios?: StatusCorreios | null
@@ -237,6 +263,44 @@ export interface Database {
         }
         Relationships: []
       }
+      project_folders: {
+        Row: ProjectFolder
+        Insert: {
+          id?: string
+          name: string
+          color?: string
+          kanban_statuses?: KanbanStatusConfig[] | null
+          owner_id?: string | null
+          order_index?: number
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          name?: string
+          color?: string
+          kanban_statuses?: KanbanStatusConfig[] | null
+          owner_id?: string | null
+          order_index?: number
+          created_at?: string
+        }
+        Relationships: []
+      }
+      folder_members: {
+        Row: FolderMember
+        Insert: {
+          id?: string
+          folder_id: string
+          user_id: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          folder_id?: string
+          user_id?: string
+          created_at?: string
+        }
+        Relationships: []
+      }
       projects: {
         Row: Project
         Insert: {
@@ -245,6 +309,8 @@ export interface Database {
           description?: string | null
           color?: string
           owner_id?: string | null
+          folder_id?: string | null
+          kanban_statuses?: KanbanStatusConfig[] | null
           archived?: boolean
           created_at?: string
         }
@@ -254,6 +320,8 @@ export interface Database {
           description?: string | null
           color?: string
           owner_id?: string | null
+          folder_id?: string | null
+          kanban_statuses?: KanbanStatusConfig[] | null
           archived?: boolean
           created_at?: string
         }
@@ -300,6 +368,7 @@ export interface Database {
           categoria?: PosVendaCategoria | null
           codigo_rastreio?: string | null
           codigo_pedido?: string | null
+          nome_cliente?: string | null
           urgencia?: PosVendaUrgencia | null
           precisa_abrir_pi_correios?: boolean
           status_correios?: StatusCorreios | null
@@ -332,6 +401,7 @@ export interface Database {
           categoria?: PosVendaCategoria | null
           codigo_rastreio?: string | null
           codigo_pedido?: string | null
+          nome_cliente?: string | null
           urgencia?: PosVendaUrgencia | null
           precisa_abrir_pi_correios?: boolean
           status_correios?: StatusCorreios | null

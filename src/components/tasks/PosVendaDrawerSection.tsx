@@ -86,9 +86,9 @@ export default function PosVendaDrawerSection({
             <h3 className="text-xs font-bold text-foreground flex items-center gap-1.5">
               Triagem de Pós-Venda (Gmail IA)
             </h3>
-            {task.email_remetente && (
+            {(task.nome_cliente || task.email_remetente) && (
               <p className="text-[10px] text-muted-foreground truncate max-w-[200px] sm:max-w-[340px]">
-                {task.email_remetente}
+                {task.nome_cliente ? `${task.nome_cliente} — ${task.email_remetente ?? ''}` : task.email_remetente}
               </p>
             )}
           </div>

@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabaseClient'
-import type { Project } from '@/types/database'
+import type { KanbanStatusConfig, Project } from '@/types/database'
 
 export async function listProjects(): Promise<Project[]> {
   const { data, error } = await supabase
@@ -16,6 +16,8 @@ export interface NewProjectInput {
   name: string
   description?: string | null
   color?: string
+  folder_id?: string | null
+  kanban_statuses?: KanbanStatusConfig[] | null
 }
 
 export interface UpdateProjectInput {
@@ -23,6 +25,8 @@ export interface UpdateProjectInput {
   name?: string
   description?: string | null
   color?: string
+  folder_id?: string | null
+  kanban_statuses?: KanbanStatusConfig[] | null
 }
 
 export async function createProject(input: NewProjectInput): Promise<Project> {
@@ -37,6 +41,8 @@ export async function createProject(input: NewProjectInput): Promise<Project> {
       name: input.name.trim(),
       description: input.description?.trim() || null,
       color: input.color || '#6366F1',
+      folder_id: input.folder_id ?? null,
+      kanban_statuses: input.kanban_statuses ?? null,
       owner_id: user.id,
     })
     .select('*')
@@ -51,6 +57,8 @@ export async function updateProject(input: UpdateProjectInput): Promise<Project>
   if (input.name !== undefined) patch.name = input.name.trim()
   if (input.description !== undefined) patch.description = input.description?.trim() || null
   if (input.color !== undefined) patch.color = input.color
+  if (input.folder_id !== undefined) patch.folder_id = input.folder_id
+  if (input.kanban_statuses !== undefined) patch.kanban_statuses = input.kanban_statuses
 
   const { data, error } = await supabase
     .from('projects')
@@ -113,7 +121,7 @@ export async function setProjectMembers(projectId: string, userIds: string[]): P
     .eq('project_id', projectId)
 
   if (delError) {
-    console.error('Erro ao limpar membros do projeto:', delError)
+    throw new Error(delError.message)
   }
 
   if (userIds.length === 0) return
@@ -128,6 +136,6 @@ export async function setProjectMembers(projectId: string, userIds: string[]): P
     .insert(rows)
 
   if (insError) {
-    console.error('Erro ao associar membros ao projeto:', insError)
+    throw new Error(insError.message)
   }
 }

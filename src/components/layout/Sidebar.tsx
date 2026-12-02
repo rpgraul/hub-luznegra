@@ -1,15 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Button } from '@heroui/react'
-import type { Project, Task } from '@/types/database'
+import type { Project, ProjectFolder, Task } from '@/types/database'
 import { useAuth } from '@/hooks/useAuth'
 
 interface SidebarProps {
   projects: Project[]
+  folders?: ProjectFolder[]
   activeProjectId: string | null
   onProjectChange: (projectId: string | null) => void
-  onCreateProject: () => void
+  onCreateProject: (folderId?: string | null) => void
   onEditProject?: (project: Project) => void
+  onCreateFolder?: () => void
+  onEditFolder?: (folder: ProjectFolder) => void
   onOpenArchivedProjects?: () => void
   onOpenTrash?: () => void
   showAllTasks: boolean
@@ -20,14 +23,19 @@ interface SidebarProps {
   onOpenAi?: () => void
   activeTab?: 'tasks' | 'links' | 'documents' | 'vendors'
   onSelectTab?: (tab: 'tasks' | 'links' | 'documents' | 'vendors') => void
+  searchQuery?: string
+  onSearchChange?: (query: string) => void
 }
 
 export default function Sidebar({
   projects,
+  folders = [],
   activeProjectId,
   onProjectChange,
   onCreateProject,
   onEditProject,
+  onCreateFolder,
+  onEditFolder,
   onOpenArchivedProjects,
   onOpenTrash,
   showAllTasks,
@@ -38,12 +46,37 @@ export default function Sidebar({
   onOpenAi,
   activeTab = 'tasks',
   onSelectTab,
+  searchQuery = '',
+  onSearchChange,
 }: SidebarProps) {
   const navigate = useNavigate()
   const { user } = useAuth()
   const isCollaborator = user?.role === 'collaborator'
   const [collapsed, setCollapsed] = useState(false)
-  const [searchQuery, setSearchQuery] = useState('')
+
+  const folderStorageKey = user ? `hub:folders-expanded:${user.id}` : 'hub:folders-expanded'
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(folderStorageKey)
+      if (raw) return new Set(JSON.parse(raw) as string[])
+    } catch { /* ignore */ }
+    return new Set()
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(folderStorageKey, JSON.stringify([...expandedFolders]))
+    } catch { /* ignore */ }
+  }, [expandedFolders, folderStorageKey])
+
+  function toggleFolder(folderId: string) {
+    setExpandedFolders((prev) => {
+      const next = new Set(prev)
+      if (next.has(folderId)) next.delete(folderId)
+      else next.add(folderId)
+      return next
+    })
+  }
 
   // Calculate task counts per project
   const taskCounts = projects.reduce<Record<string, number>>((acc, proj) => {
@@ -54,12 +87,8 @@ export default function Sidebar({
   }, {})
 
   const totalActiveTasks = tasks.filter((t) => t.status !== 'done').length
-
-  const filteredProjects = searchQuery
-    ? projects.filter((p) =>
-        p.name.toLowerCase().includes(searchQuery.toLowerCase()),
-      )
-    : projects
+  const folderIdsSet = new Set(folders.map((f) => f.id))
+  const looseProjects = projects.filter((p) => !p.folder_id || !folderIdsSet.has(p.folder_id))
 
   if (collapsed) {
     return (
@@ -255,17 +284,27 @@ export default function Sidebar({
         </Button>
       </div>
 
-      {/* Search Input */}
+      {/* Global Task Search Input */}
       <div className="p-2 pb-1">
         <div className="relative flex items-center">
           <i className="fa-solid fa-magnifying-glass absolute left-2.5 text-[11px] text-muted-foreground pointer-events-none" />
           <input
             type="text"
-            placeholder="Filtrar projetos..."
+            placeholder="Buscar tarefas, tags, pedidos..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-md border border-border bg-background py-1 pl-7 pr-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+            onChange={(e) => onSearchChange?.(e.target.value)}
+            className="w-full rounded-md border border-border bg-background py-1 pl-7 pr-6 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchChange?.('')}
+              title="Limpar busca"
+              className="absolute right-1.5 flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+            >
+              <i className="fa-solid fa-xmark text-[10px]" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -332,14 +371,28 @@ export default function Sidebar({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2">
         <div className="flex items-center justify-between px-1 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
           <span>Espaços / Projetos</span>
-          <button
-            type="button"
-            onClick={onCreateProject}
-            title="Novo Projeto"
-            className="flex size-5 items-center justify-center rounded hover:bg-muted hover:text-foreground cursor-pointer"
-          >
-            <i className="fa-solid fa-plus text-xs" />
-          </button>
+          {!isCollaborator && (
+            <div className="flex items-center gap-0.5">
+              {onCreateFolder && (
+                <button
+                  type="button"
+                  onClick={onCreateFolder}
+                  title="Nova Pasta"
+                  className="flex size-5 items-center justify-center rounded hover:bg-muted hover:text-foreground cursor-pointer"
+                >
+                  <i className="fa-solid fa-folder-plus text-[11px]" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onCreateProject(null)}
+                title="Novo Projeto"
+                className="flex size-5 items-center justify-center rounded hover:bg-muted hover:text-foreground cursor-pointer"
+              >
+                <i className="fa-solid fa-plus text-xs" />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 space-y-0.5 overflow-y-auto py-1 text-xs">
@@ -348,7 +401,7 @@ export default function Sidebar({
             type="button"
             onClick={() => onProjectChange(null)}
             className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 font-medium transition ${
-              activeProjectId === null
+              activeProjectId === null && !searchQuery.trim()
                 ? 'bg-primary/15 font-semibold text-primary shadow-2xs'
                 : 'text-muted-foreground hover:bg-muted hover:text-foreground'
             }`}
@@ -362,14 +415,146 @@ export default function Sidebar({
             </span>
           </button>
 
-          {/* Project Items */}
-          {filteredProjects.length === 0 ? (
+          {/* Pastas */}
+          {folders.map((folder) => {
+            const folderProjects = projects.filter((p) => p.folder_id === folder.id)
+            const isExpanded = expandedFolders.has(folder.id)
+            const folderCount = folderProjects.reduce(
+              (sum, p) => sum + (taskCounts[p.id] ?? 0),
+              0,
+            )
+
+            return (
+              <div key={folder.id} className="space-y-0.5">
+                <div
+                  onClick={() => toggleFolder(folder.id)}
+                  className="group flex w-full items-center justify-between rounded-lg px-2 py-1.5 font-semibold text-foreground/85 hover:bg-muted cursor-pointer transition"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    <i
+                      className={`fa-solid ${
+                        isExpanded ? 'fa-chevron-down' : 'fa-chevron-right'
+                      } text-[9px] text-muted-foreground w-2.5`}
+                    />
+                    <i
+                      className={`fa-solid ${
+                        isExpanded ? 'fa-folder-open' : 'fa-folder'
+                      } text-xs shrink-0`}
+                      style={{ color: folder.color || '#7b68ee' }}
+                    />
+                    <span className="truncate">{folder.name}</span>
+                  </span>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {!isCollaborator && (
+                      <>
+                        <button
+                          type="button"
+                          title={`Novo projeto em "${folder.name}"`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setExpandedFolders((prev) => new Set([...prev, folder.id]))
+                            onCreateProject(folder.id)
+                          }}
+                          className="opacity-0 group-hover:opacity-100 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background/80 hover:text-foreground transition cursor-pointer"
+                        >
+                          <i className="fa-solid fa-plus text-[9px]" />
+                        </button>
+                        {onEditFolder && (
+                          <button
+                            type="button"
+                            title={`Configurar pasta "${folder.name}"`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onEditFolder(folder)
+                            }}
+                            className="opacity-0 group-hover:opacity-100 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background/80 hover:text-foreground transition cursor-pointer"
+                          >
+                            <i className="fa-solid fa-gear text-[10px]" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {folderCount > 0 && (
+                      <span className="rounded-full bg-muted px-1.5 py-0.2 text-[10px] font-semibold text-muted-foreground">
+                        {folderCount}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="ml-3 border-l border-border/70 pl-1.5 space-y-0.5">
+                    {folderProjects.length === 0 ? (
+                      <div className="px-2 py-1 text-[11px] italic text-muted-foreground/60">
+                        Pasta vazia
+                      </div>
+                    ) : (
+                      folderProjects.map((project) => {
+                        const isActive = activeProjectId === project.id && !searchQuery.trim()
+                        const count = taskCounts[project.id] ?? 0
+                        return (
+                          <div
+                            key={project.id}
+                            className={`group flex w-full items-center justify-between rounded-lg px-2 py-1.5 font-medium transition cursor-pointer ${
+                              isActive
+                                ? 'bg-primary/15 font-semibold text-primary shadow-2xs'
+                                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                            }`}
+                            onClick={() => onProjectChange(project.id)}
+                          >
+                            <span className="flex min-w-0 items-center gap-2 truncate">
+                              <span
+                                className="size-2.5 shrink-0 rounded-full shadow-2xs"
+                                style={{ backgroundColor: project.color || '#7b68ee' }}
+                              />
+                              <span className="truncate">{project.name}</span>
+                            </span>
+
+                            <div className="flex items-center gap-1">
+                              {onEditProject && !isCollaborator && (
+                                <button
+                                  type="button"
+                                  title={`Editar projeto "${project.name}"`}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    onEditProject(project)
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background/80 hover:text-foreground transition cursor-pointer"
+                                >
+                                  <i className="fa-solid fa-gear text-[10px]" />
+                                </button>
+                              )}
+                              {count > 0 && (
+                                <span
+                                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                                    isActive
+                                      ? 'bg-primary text-primary-foreground'
+                                      : 'bg-muted text-muted-foreground'
+                                  }`}
+                                >
+                                  {count}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+
+          {/* Projetos soltos (fora de pastas) */}
+          {projects.length === 0 ? (
             <div className="px-2 py-3 text-center text-xs text-muted-foreground">
-              {searchQuery ? 'Nenhum projeto encontrado.' : 'Nenhum projeto.'}
+              Nenhum projeto.
             </div>
           ) : (
-            filteredProjects.map((project) => {
-              const isActive = activeProjectId === project.id
+            looseProjects.map((project) => {
+              const isActive = activeProjectId === project.id && !searchQuery.trim()
               const count = taskCounts[project.id] ?? 0
               return (
                 <div
@@ -390,7 +575,7 @@ export default function Sidebar({
                   </span>
 
                   <div className="flex items-center gap-1">
-                    {onEditProject && (
+                    {onEditProject && !isCollaborator && (
                       <button
                         type="button"
                         title={`Editar projeto "${project.name}"`}
@@ -421,14 +606,16 @@ export default function Sidebar({
           )}
 
           {/* Create New Project Shortcut */}
-          <button
-            type="button"
-            onClick={onCreateProject}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-primary/5 hover:text-primary cursor-pointer"
-          >
-            <i className="fa-solid fa-plus text-xs" />
-            <span>Novo projeto...</span>
-          </button>
+          {!isCollaborator && (
+            <button
+              type="button"
+              onClick={() => onCreateProject(null)}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-primary/5 hover:text-primary cursor-pointer"
+            >
+              <i className="fa-solid fa-plus text-xs" />
+              <span>Novo projeto...</span>
+            </button>
+          )}
 
           {/* Archived Projects Button (apenas membros internos e admin) */}
           {!isCollaborator && onOpenArchivedProjects && (

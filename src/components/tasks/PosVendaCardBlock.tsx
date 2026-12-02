@@ -108,11 +108,16 @@ export default function PosVendaCardBlock({
         </div>
       )}
 
-      {/* Remetente se disponível */}
-      {task.email_remetente && (
+      {/* Cliente / Remetente se disponível */}
+      {(task.nome_cliente || task.email_remetente) && (
         <div className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground truncate">
-          <i className="fa-regular fa-envelope text-[9px]" />
-          <span className="truncate">Cliente: {task.email_remetente}</span>
+          <i className="fa-regular fa-user text-[9px]" />
+          <span className="truncate font-medium text-foreground/85">
+            {task.nome_cliente ? `Cliente: ${task.nome_cliente}` : `Cliente: ${task.email_remetente}`}
+          </span>
+          {task.nome_cliente && task.email_remetente && (
+            <span className="truncate opacity-70">({task.email_remetente})</span>
+          )}
         </div>
       )}
 

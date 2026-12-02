@@ -1,15 +1,20 @@
 import { Dropdown } from '@heroui/react'
-import { STATUS_COLORS, STATUS_LABELS, TASK_STATUSES } from '@/utils/status'
-import type { TaskStatus } from '@/types/database'
+import {
+  DEFAULT_STATUS_CONFIGS,
+  getStatusColor,
+  getStatusLabel,
+} from '@/utils/status'
+import type { KanbanStatusConfig, TaskStatus } from '@/types/database'
 
 interface StatusFilterProps {
   selected: TaskStatus[]
   onChange: (next: TaskStatus[]) => void
+  statuses?: KanbanStatusConfig[]
   /** Contagem por status (opcional) para mostrar o que existe no filtro atual. */
   counts?: Record<string, number>
 }
 
-const ICONS: Record<TaskStatus, string> = {
+const ICONS: Record<string, string> = {
   uncertain: 'fa-circle-question',
   backlog: 'fa-inbox',
   todo: 'fa-circle',
@@ -21,7 +26,13 @@ const ICONS: Record<TaskStatus, string> = {
 }
 
 /** Dropdown multi-seleção por status (a coluna do Kanban também é filtro aqui). */
-export default function StatusFilter({ selected, onChange, counts }: StatusFilterProps) {
+export default function StatusFilter({
+  selected,
+  onChange,
+  statuses,
+  counts,
+}: StatusFilterProps) {
+  const options = statuses && statuses.length > 0 ? statuses : DEFAULT_STATUS_CONFIGS
   const allActive = selected.length === 0
 
   function toggle(status: TaskStatus) {
@@ -35,7 +46,7 @@ export default function StatusFilter({ selected, onChange, counts }: StatusFilte
   const label = allActive
     ? 'Status'
     : selected.length === 1
-      ? STATUS_LABELS[selected[0]]
+      ? getStatusLabel(selected[0], options)
       : `${selected.length} status`
 
   return (
@@ -79,13 +90,10 @@ export default function StatusFilter({ selected, onChange, counts }: StatusFilte
       </Dropdown.Trigger>
       <Dropdown.Popover>
         <Dropdown.Menu className="min-w-[200px]">
-          {/* `Dropdown.Section` (e não <div>): um elemento solto dentro de
-              `Dropdown.Menu` quebra a coleção do React Aria e só o primeiro
-              item é renderizado. */}
           <Dropdown.Item key="__all" onAction={() => onChange([])} className="gap-2">
             <i
               className={`fa-solid ${allActive ? 'fa-square-check' : 'fa-square'} w-3.5 text-center`}
-              style={allActive ? { color: STATUS_COLORS.todo } : undefined}
+              style={allActive ? { color: getStatusColor('todo', options) } : undefined}
             />
             <span className="flex-1 font-semibold">Todos os status</span>
             {counts && (
@@ -95,29 +103,29 @@ export default function StatusFilter({ selected, onChange, counts }: StatusFilte
             )}
           </Dropdown.Item>
           <Dropdown.Section>
-            {TASK_STATUSES.map((status) => {
-            const active = selected.includes(status)
-            const color = STATUS_COLORS[status]
-            const count = counts?.[status] ?? 0
-            return (
-              <Dropdown.Item
-                key={status}
-                onAction={() => toggle(status)}
-                className="gap-2"
-              >
+            {options.map((st) => {
+              const active = selected.includes(st.id)
+              const icon = ICONS[st.id] ?? 'fa-circle-dot'
+              const count = counts?.[st.id] ?? 0
+              return (
+                <Dropdown.Item
+                  key={st.id}
+                  onAction={() => toggle(st.id)}
+                  className="gap-2"
+                >
                   <i
                     className={`fa-solid ${active ? 'fa-square-check' : 'fa-square'} w-3.5 text-center`}
-                    style={active ? { color } : undefined}
+                    style={active ? { color: st.color } : undefined}
                   />
                   <i
-                    className={`fa-solid ${ICONS[status]} w-3.5 text-center text-[10px]`}
-                    style={{ color }}
+                    className={`fa-solid ${icon} w-3.5 text-center text-[10px]`}
+                    style={{ color: st.color }}
                   />
-                  <span className="flex-1">{STATUS_LABELS[status]}</span>
+                  <span className="flex-1">{st.label}</span>
                   <span className="text-[10px] text-muted-foreground">{count}</span>
                 </Dropdown.Item>
               )
-          })}
+            })}
           </Dropdown.Section>
           {!allActive && (
             <Dropdown.Section>

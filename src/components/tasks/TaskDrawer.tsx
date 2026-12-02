@@ -22,6 +22,7 @@ import {
 import DateInput from '@/components/ui/DateInput'
 import { useTaskComments } from '@/hooks/useTaskComments'
 import { useProjectMembers } from '@/hooks/useProjectMembers'
+import { notifyAssigneesByEmail } from '@/lib/api/email'
 import { userColor } from '@/utils/colors'
 import { CATEGORY_SUGGESTIONS, categoryColors } from '@/utils/categories'
 import { formatDateTime, todayIso } from '@/utils/format'
@@ -30,7 +31,7 @@ import {
   TASK_PRIORITIES,
 } from '@/utils/status'
 import type { SerializedEditorState } from 'lexical'
-import type { Project, Task, TaskPriority, TaskStatus, Json } from '@/types/database'
+import type { KanbanStatusConfig, Project, Task, TaskPriority, TaskStatus, Json } from '@/types/database'
 
 interface TaskDrawerProps {
   open: boolean
@@ -38,6 +39,7 @@ interface TaskDrawerProps {
   task: Task | null
   projectId: string | null
   projects: Project[]
+  statuses?: KanbanStatusConfig[]
   /** Sinal do workspace para abrir o chat direto (badge nas listagens). */
   autoOpenChatKey?: string | null
   creator: {
@@ -164,6 +166,7 @@ export default function TaskDrawer({
   task: initialTask,
   projectId,
   projects,
+  statuses,
   creator,
   autoOpenChatKey,
 }: TaskDrawerProps) {
@@ -540,8 +543,9 @@ export default function TaskDrawer({
           ? [currentTask.assigned_to]
           : []
 
+    const isAdding = !currentAssignees.includes(userId)
     let nextAssignees: string[]
-    if (currentAssignees.includes(userId)) {
+    if (!isAdding) {
       nextAssignees = currentAssignees.filter((id) => id !== userId)
     } else {
       nextAssignees = [...currentAssignees, userId]
@@ -551,6 +555,10 @@ export default function TaskDrawer({
       assignees: nextAssignees,
       assigned_to: nextAssignees[0] ?? null,
     })
+
+    if (isAdding && currentTask.id && userId !== creator.currentUserId) {
+      void notifyAssigneesByEmail(currentTask.id, [userId])
+    }
   }
 
   function handleAddTag() {
@@ -1208,6 +1216,7 @@ export default function TaskDrawer({
                   <Label className="text-xs font-semibold text-foreground">Status</Label>
                   <StatusSelect
                     value={currentTask.status}
+                    statuses={statuses}
                     onChange={(status) => commitTaskPatch({ status })}
                     ariaLabel="Alterar status"
                     size="md"

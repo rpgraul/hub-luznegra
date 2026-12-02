@@ -2,20 +2,24 @@ import { useState } from 'react'
 import { PRIORITY_ICONS } from '@/utils/status'
 import TaskCommentsBadge from '@/components/tasks/TaskCommentsBadge'
 import PosVendaCardBlock from '@/components/tasks/PosVendaCardBlock'
+import AssigneePopover from '@/components/tasks/AssigneePopover'
 import { categoryColors } from '@/utils/categories'
 import { formatDateRange, todayIso } from '@/utils/format'
-import { userColor, userRowColor } from '@/utils/colors'
+import { userRowColor } from '@/utils/colors'
 import type { ProjectMember } from '@/lib/api/members'
 import type { StatusCorreios, Task } from '@/types/database'
 
 interface TaskCardProps {
   task: Task
   subtasks?: Task[]
+  currentUserId?: string
   onOpen: (task: Task) => void
   onToggleSubtask?: (subtask: Task, done: boolean) => void
   onToggleDone?: (task: Task) => void
   onCreateSubtask?: (parentId: string, title: string) => void
   onUpdateTask?: (args: { id: string; patch: Partial<Task> }) => Promise<unknown>
+  onMoveSubtaskToParent?: (subtaskId: string, targetParentId: string) => void
+  onDuplicateSubtaskToParent?: (subtaskId: string, targetParentId: string) => void
   compact?: boolean
   project?: { name: string; color: string } | null
   parentTaskTitle?: string | null
@@ -23,22 +27,27 @@ interface TaskCardProps {
   commentCount?: number
 }
 
+const SUBTASK_DND_MIME = 'application/x-hub-subtask'
+
 export default function TaskCard({
   task,
   subtasks = [],
+  currentUserId,
   onOpen,
   onToggleSubtask,
   onToggleDone,
   onCreateSubtask,
   onUpdateTask,
+  onMoveSubtaskToParent,
+  onDuplicateSubtaskToParent,
   compact = false,
   project = null,
   parentTaskTitle = null,
-  memberOf,
   commentCount = 0,
 }: TaskCardProps) {
   const [subtasksExpanded, setSubtasksExpanded] = useState(false)
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('')
+  const [isSubtaskDragOver, setIsSubtaskDragOver] = useState(false)
 
   function handleUpdateStatusCorreios(status: StatusCorreios) {
     if (onUpdateTask) {
@@ -69,13 +78,44 @@ export default function TaskCard({
     }
   }
 
+  function handleSubtaskDragOver(e: React.DragEvent) {
+    if (!e.dataTransfer.types.includes(SUBTASK_DND_MIME)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move'
+    if (!isSubtaskDragOver) setIsSubtaskDragOver(true)
+  }
+
+  function handleSubtaskDragLeave() {
+    if (isSubtaskDragOver) setIsSubtaskDragOver(false)
+  }
+
+  function handleSubtaskDrop(e: React.DragEvent) {
+    setIsSubtaskDragOver(false)
+    const raw = e.dataTransfer.getData(SUBTASK_DND_MIME)
+    if (!raw) return
+    e.preventDefault()
+    e.stopPropagation()
+    try {
+      const { subtaskId } = JSON.parse(raw) as { subtaskId: string }
+      if (!subtaskId || subtaskId === task.id) return
+      if (e.ctrlKey || e.metaKey) {
+        onDuplicateSubtaskToParent?.(subtaskId, task.id)
+      } else {
+        onMoveSubtaskToParent?.(subtaskId, task.id)
+      }
+    } catch { /* ignore */ }
+  }
+
   return (
     <div
       style={rowStyle}
       onDoubleClick={() => onOpen(task)}
+      onDragOver={handleSubtaskDragOver}
+      onDragLeave={handleSubtaskDragLeave}
+      onDrop={handleSubtaskDrop}
       className={`group relative w-full select-none rounded-md border border-border bg-card p-3 text-left shadow-2xs transition-all hover:border-[#7b68ee]/60 hover:shadow-xs ${
         task.status === 'done' ? 'opacity-75' : ''
-      }`}
+      } ${isSubtaskDragOver ? 'ring-2 ring-primary bg-primary/5' : ''}`}
     >
       {/* Parent Task Badge (if this card is a subtask in standalone view) */}
       {parentTaskTitle && (
@@ -207,44 +247,19 @@ export default function TaskCard({
               </span>
             ) : null}
 
-            {/* Multiple Assignees Avatars */}
-            {(() => {
-              const assigneeIds =
-                task.assignees && task.assignees.length > 0
-                  ? task.assignees
-                  : task.assigned_to
-                    ? [task.assigned_to]
-                    : []
-              if (assigneeIds.length === 0) return null
-              return (
-                <div className="flex items-center -space-x-1.5">
-                  {assigneeIds.map((id) => {
-                    const member = memberOf ? memberOf(id) : null
-                    const name = member?.full_name ?? member?.username ?? 'Responsável'
-                    const initials = (name.charAt(0) || 'U').toUpperCase()
-
-                    return member?.avatar_url ? (
-                      <img
-                        key={id}
-                        src={member.avatar_url}
-                        alt={name}
-                        title={name}
-                        className="size-5 shrink-0 rounded-full object-cover ring-1.5 ring-card shadow-2xs cursor-pointer"
-                      />
-                    ) : (
-                      <span
-                        key={id}
-                        title={name}
-                        className="flex size-5 shrink-0 items-center justify-center rounded-full ring-1.5 ring-card text-[8px] font-bold text-white shadow-2xs cursor-pointer"
-                        style={{ backgroundColor: userColor(id) }}
-                      >
-                        {initials}
-                      </span>
-                    )
-                  })}
-                </div>
-              )
-            })()}
+            <AssigneePopover
+              task={task}
+              currentUserId={currentUserId}
+              compact
+              onUpdateAssignees={(next, primary) => {
+                if (onUpdateTask) {
+                  return onUpdateTask({
+                    id: task.id,
+                    patch: { assignees: next, assigned_to: primary },
+                  })
+                }
+              }}
+            />
             <TaskCommentsBadge taskId={task.id} count={commentCount} />
           </div>
 
@@ -294,10 +309,20 @@ export default function TaskCard({
             {subtasks.map((subtask) => (
               <div
                 key={subtask.id}
+                draggable
+                onDragStart={(e) => {
+                  e.stopPropagation()
+                  e.dataTransfer.setData(
+                    SUBTASK_DND_MIME,
+                    JSON.stringify({ subtaskId: subtask.id, sourceParentId: task.id }),
+                  )
+                  e.dataTransfer.effectAllowed = 'copyMove'
+                }}
                 onClick={(e) => {
                   e.stopPropagation()
                   onToggleSubtask?.(subtask, subtask.status !== 'done')
                 }}
+                title="Arraste para outra tarefa (segure Ctrl para duplicar)"
                 className="flex cursor-pointer items-center gap-2 rounded-md border border-border/50 px-2 py-1 transition hover:bg-muted/60"
               >
                 <button

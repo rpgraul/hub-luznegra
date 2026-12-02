@@ -15,26 +15,27 @@ import StatusSelect from '@/components/tasks/StatusSelect'
 import CategoryFilter from '@/components/tasks/CategoryFilter'
 import StatusFilter from '@/components/tasks/StatusFilter'
 import TaskCommentsBadge from '@/components/tasks/TaskCommentsBadge'
+import AssigneePopover from '@/components/tasks/AssigneePopover'
 import { useTaskCommentCounts } from '@/hooks/useTaskCommentCounts'
-import { useProjectMembers } from '@/hooks/useProjectMembers'
-import { userColor } from '@/utils/colors'
-import { STATUS_COLORS, STATUS_LABELS } from '@/utils/status'
+import { getStatusColor, getStatusLabel } from '@/utils/status'
 import { categoryColors, parseCategoriesText } from '@/utils/categories'
 import { applyVisibleOrderToFull, filterTasksFamily } from '@/utils/taskFilter'
+import { duplicateTaskTree, isDescendantTask } from '@/utils/taskTree'
 import {
   detectSubtaskConflict,
   extendParentToFitSubtask,
   fitSubtaskIntoParent,
   type SubtaskDateConflict,
 } from '@/utils/subtaskDates'
-import { todayIso, formatDate } from '@/utils/format'
-import type { Project, Task, TaskPriority, TaskStatus } from '@/types/database'
+import { todayIso, formatDateWithWeekday } from '@/utils/format'
+import type { KanbanStatusConfig, Project, Task, TaskPriority, TaskStatus } from '@/types/database'
 import type { NewTaskInput } from '@/lib/api/tasks'
 
 interface GanttViewProps {
   tasks: Task[]
   projects?: Project[]
   activeProjectId?: string | null
+  statuses?: KanbanStatusConfig[]
   onOpenTask: (task: Task) => void
   updateTask: (args: { id: string; patch: Partial<Task> }) => Promise<unknown>
   moveTaskStatus?: (args: { id: string; status: TaskStatus }) => Promise<unknown>
@@ -241,10 +242,37 @@ interface ContextMenuState {
   task: Task
 }
 
+const GANTT_COLS_STORAGE_KEY = 'hub:gantt-visible-cols'
+
+type GanttOptionalCol = 'category' | 'start' | 'due'
+type GanttVisibleCols = Record<GanttOptionalCol, boolean>
+
+const DEFAULT_VISIBLE_COLS: GanttVisibleCols = {
+  category: true,
+  start: true,
+  due: true,
+}
+
+function loadVisibleCols(): GanttVisibleCols {
+  try {
+    const raw = localStorage.getItem(GANTT_COLS_STORAGE_KEY)
+    if (!raw) return DEFAULT_VISIBLE_COLS
+    const parsed = JSON.parse(raw) as Partial<GanttVisibleCols>
+    return {
+      category: typeof parsed.category === 'boolean' ? parsed.category : true,
+      start: typeof parsed.start === 'boolean' ? parsed.start : true,
+      due: typeof parsed.due === 'boolean' ? parsed.due : true,
+    }
+  } catch {
+    return DEFAULT_VISIBLE_COLS
+  }
+}
+
 export default function GanttView({
   tasks,
   projects = [],
   activeProjectId,
+  statuses,
   onOpenTask,
   updateTask,
   moveTaskStatus,
@@ -257,6 +285,24 @@ export default function GanttView({
 }: GanttViewProps) {
   const [zoomIndex, setZoomIndex] = useState(2)
   const [showTable, setShowTable] = useState(true)
+  const [visibleCols, setVisibleCols] = useState<GanttVisibleCols>(() => loadVisibleCols())
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(GANTT_COLS_STORAGE_KEY, JSON.stringify(visibleCols))
+    } catch { /* ignore */ }
+  }, [visibleCols])
+
+  function toggleCol(key: GanttOptionalCol) {
+    setVisibleCols((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
+
+  const extraColCount =
+    (visibleCols.category ? 1 : 0) +
+    (visibleCols.start ? 1 : 0) +
+    (visibleCols.due ? 1 : 0)
+  const totalCols = 5 + extraColCount
+  const tableWidth = 544 + extraColCount * 112
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   // Tooltip de arraste: ao segurar a ponta (ou a barra) mostra a data de
@@ -264,6 +310,27 @@ export default function GanttView({
   const [dragHint, setDragHint] = useState<DragHint | null>(null)
   const dragOriginRef = useRef<{ taskId: string; mode: DragHint['mode']; start: string | null; due: string | null } | null>(null)
   const lastPointerRef = useRef({ x: 0, y: 0 })
+  const ctrlPressedRef = useRef(false)
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Control' || e.ctrlKey) ctrlPressedRef.current = true
+    }
+    function onKeyUp(e: KeyboardEvent) {
+      if (e.key === 'Control' || !e.ctrlKey) ctrlPressedRef.current = false
+    }
+    function onBlur() {
+      ctrlPressedRef.current = false
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
   // Conflito de datas (subtarefa fora da janela do pai) vindo do Gantt:
   // edição nas colunas Início/Fim ou drag da barra na timeline. Antes o pai
   // era estendido silenciosamente — agora as 3 opções decidem.
@@ -295,7 +362,6 @@ export default function GanttView({
   // Limpa no settled/erro da mutação.
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null)
 
-  const { memberOf } = useProjectMembers(null)
   const { counts: commentCounts } = useTaskCommentCounts()
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects])
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -489,11 +555,11 @@ export default function GanttView({
               task.parent_id && !outsideParentWindow ? [task.parent_id] : undefined,
             custom_class: customClass,
             // A cor da barra representa o status da tarefa (fonte única: utils/status)
-            color: STATUS_COLORS[task.status],
+            color: getStatusColor(task.status, statuses),
           },
         ]
       }),
-    [rows, today, tasksById],
+    [rows, today, tasksById, statuses],
   )
 
   // Close context menu on outside click / Escape
@@ -736,11 +802,13 @@ export default function GanttView({
   const tasksByIdRef = useRef(new Map<string, Task>())
   const undatedByIdRef = useRef(new Map<string, boolean>())
   const todayRef = useRef(today)
+  const statusesRef = useRef(statuses)
   const onOpenTaskRef = useRef(onOpenTask)
   const ganttTasksRef = useRef(ganttTasks)
   tasksByIdRef.current = new Map(taskRows.map(({ task }) => [task.id, task]))
   undatedByIdRef.current = new Map(taskRows.map(({ task, undated }) => [task.id, undated]))
   todayRef.current = today
+  statusesRef.current = statuses
   onOpenTaskRef.current = onOpenTask
   ganttTasksRef.current = ganttTasks
 
@@ -769,6 +837,48 @@ export default function GanttView({
       try { instance.clear(); instance.unselect_all() } catch { /* ignore */ }
     }
   }
+
+  /** Atualiza as barras no Frappe Gantt sem deixar o scroll voltar para "hoje". */
+  const refreshGanttPreservingScroll = useCallback((tasksToRender: typeof ganttTasks): boolean => {
+    const wrapper = wrapperRef.current
+    const instance = ganttInstanceRef.current
+    if (!wrapper || !instance) return false
+
+    const ganttContainer = wrapper.querySelector('.gantt-container') as HTMLElement | null
+    const keepLeft = ganttContainer?.scrollLeft ?? 0
+    const keepTop = ganttContainer?.scrollTop ?? 0
+
+    const mutableInstance = instance as unknown as {
+      set_scroll_position?: (...args: unknown[]) => void
+    }
+    const originalSetScroll = mutableInstance.set_scroll_position
+
+    try {
+      // A lib chama set_scroll_position(scroll_to='today') dentro de render()
+      // com scrollTo({ behavior: 'smooth' }), que puxa a timeline de volta
+      // de forma assíncrona após o refresh(). Suprimimos durante o refresh.
+      mutableInstance.set_scroll_position = () => {}
+      instance.refresh(tasksToRender)
+      return true
+    } catch {
+      return false
+    } finally {
+      if (originalSetScroll) {
+        mutableInstance.set_scroll_position = originalSetScroll
+      } else {
+        delete mutableInstance.set_scroll_position
+      }
+      if (ganttContainer) {
+        ganttContainer.scrollTo({
+          left: keepLeft,
+          top: keepTop,
+          behavior: 'instant' as ScrollBehavior,
+        })
+        ganttContainer.scrollLeft = keepLeft
+        ganttContainer.scrollTop = keepTop
+      }
+    }
+  }, [])
 
   // Destroys the timeline on unmount.
   useEffect(() => {
@@ -895,21 +1005,10 @@ export default function GanttView({
 
     if (isInteractingRef.current) return
 
-    let refreshed = false
-    if (ganttInstanceRef.current && lastZoomRef.current === currentZoom.name) {
-      try {
-        // O refresh() re-renderiza e a lib volta o scroll horizontal para
-        // "hoje" (set_scroll_position com scroll_to='today') — sem isso,
-        // qualquer atualização de dados puxava a timeline de volta.
-        const ganttContainer = wrapper.querySelector('.gantt-container') as HTMLElement | null
-        const keepLeft = ganttContainer?.scrollLeft ?? 0
-        ganttInstanceRef.current.refresh(ganttTasks)
-        if (ganttContainer && ganttContainer.scrollLeft !== keepLeft) {
-          ganttContainer.scrollLeft = keepLeft
-        }
-        refreshed = true
-      } catch { /* queda para reconstrução abaixo */ }
-    }
+    const refreshed =
+      ganttInstanceRef.current && lastZoomRef.current === currentZoom.name
+        ? refreshGanttPreservingScroll(ganttTasks)
+        : false
     if (refreshed) return
     destroyGanttInstance()
     lastZoomRef.current = currentZoom.name
@@ -946,13 +1045,13 @@ export default function GanttView({
         if (!task) return false
         const undated = undatedByIdRef.current.get(ganttTaskId)
         const todayValue = todayRef.current
-        const statusLabel = STATUS_LABELS[task.status] || task.status
+        const statusLabel = getStatusLabel(task.status, statusesRef.current)
         const priorityLabel = PRIORITY_LABELS[task.priority] || task.priority
-        const statusColor = STATUS_COLORS[task.status] || '#64748b'
+        const statusColor = getStatusColor(task.status, statusesRef.current)
 
         const dateRange = undated
           ? '<span style="color:#eab308;font-weight:600;">Sem prazos definidos (arraste para definir)</span>'
-          : `<span>${formatDate(task.start_date ?? todayValue)} → ${formatDate(task.due_date ?? task.start_date ?? todayValue)}</span>`
+          : `<span>${formatDateWithWeekday(task.start_date ?? todayValue)} → ${formatDateWithWeekday(task.due_date ?? task.start_date ?? todayValue)}</span>`
 
         let durationHtml = ''
         if (task.start_date && task.due_date) {
@@ -1243,10 +1342,8 @@ export default function GanttView({
   function cancelDateConflict() {
     pendingConflictRef.current = null
     setDateConflict(null)
-    // O drag moveu a barra visualmente; repõe na posição salva.
-    try {
-      ganttInstanceRef.current?.refresh(ganttTasksRef.current)
-    } catch { /* noop */ }
+    // O drag moveu a barra visualmente; repõe na posição salva sem perder o scroll.
+    refreshGanttPreservingScroll(ganttTasksRef.current)
   }
 
   function handleCategoriesChange(task: Task, categories: string[]) {
@@ -1371,24 +1468,55 @@ export default function GanttView({
       return
     }
 
-    // Subtarefa: só pode reordenar dentro do bloco do pai (em taskRows, sem placeholders)
+    // Subtarefa: pode reordenar dentro do pai OU mover/duplicar (+Ctrl) para outra tarefa
     const parentId = dragged.parent_id
     if (!parentId) return
     const reducedTaskRows = taskRows.filter((r) => r.task.id !== dragged.id)
     const parentPos = reducedTaskRows.findIndex((r) => r.task.id === parentId)
-    if (parentPos === -1) return
     let blockEnd = parentPos
-    for (let i = parentPos + 1; i < reducedTaskRows.length; i++) {
-      if (!isDescendantOf(reducedTaskRows[i].task, parentId, byId)) break
-      blockEnd = i
+    if (parentPos !== -1) {
+      for (let i = parentPos + 1; i < reducedTaskRows.length; i++) {
+        if (!isDescendantOf(reducedTaskRows[i].task, parentId, byId)) break
+        blockEnd = i
+      }
     }
-    // `destination.index` já vem na convenção do arrayMove do
-    // @hello-pangea/dnd (splice out do arrastado + splice in nesta posição da
-    // lista SEM ele). Usar `destination.index - 1` aqui fazia o drop para cima
-    // recalcular a posição de origem e nada era salvo (a linha voltava).
     const insertPos = destination.index
-    if (insertPos <= parentPos || insertPos > blockEnd + 1) {
-      toast.danger('Subtarefas só podem ser reordenadas dentro da tarefa pai.')
+    const outsideCurrentParent = parentPos === -1 || insertPos <= parentPos || insertPos > blockEnd + 1
+
+    if (outsideCurrentParent) {
+      const targetIdx = Math.min(Math.max(0, insertPos - 1), reducedTaskRows.length - 1)
+      const targetRow = reducedTaskRows[targetIdx]
+      if (!targetRow) return
+      // Encontra o ancestral raiz (ou tarefa pai imediata) do slot de destino
+      const targetParent = targetRow.task.parent_id
+        ? (tasksById.get(targetRow.task.parent_id) ?? targetRow.task)
+        : targetRow.task
+      if (!targetParent) return
+      if (isDescendantTask(targetParent.id, dragged.id, tasksById)) {
+        toast.danger('Não é possível mover uma tarefa para dentro de si mesma.')
+        return
+      }
+      const targetProjectId = targetParent.project_id ?? dragged.project_id ?? activeProjectId
+      if (ctrlPressedRef.current && createTask && targetProjectId) {
+        void duplicateTaskTree(dragged, targetParent.id, targetProjectId, tasks, createTask)
+          .then(() => {
+            setExpandedIds((prev) => new Set([...prev, targetParent.id]))
+            toast.success(`Subtarefa duplicada em "${targetParent.title}".`)
+          })
+          .catch(() => toast.danger('Erro ao duplicar subtarefa.'))
+        return
+      }
+      if (targetParent.id === parentId) return
+      const patch: Partial<Task> = { parent_id: targetParent.id }
+      if (targetProjectId && targetProjectId !== dragged.project_id) {
+        patch.project_id = targetProjectId
+      }
+      void updateTask({ id: dragged.id, patch })
+        .then(() => {
+          setExpandedIds((prev) => new Set([...prev, targetParent.id]))
+          toast.success(`Subtarefa movida para "${targetParent.title}".`)
+        })
+        .catch(() => toast.danger('Erro ao mover subtarefa.'))
       return
     }
     const allSiblings = taskRows
@@ -1418,13 +1546,14 @@ export default function GanttView({
   }
 
   function handleStatusChange(task: Task, nextStatus: TaskStatus) {    if (task.status === nextStatus) return
+    const nextLabel = getStatusLabel(nextStatus, statuses)
     if (moveTaskStatus) {
       void moveTaskStatus({ id: task.id, status: nextStatus })
-        .then(() => toast.success(`Status alterado para ${STATUS_LABELS[nextStatus]}`))
+        .then(() => toast.success(`Status alterado para ${nextLabel}`))
         .catch(() => toast.danger('Erro ao alterar status.'))
     } else {
       void updateTask({ id: task.id, patch: { status: nextStatus } })
-        .then(() => toast.success(`Status alterado para ${STATUS_LABELS[nextStatus]}`))
+        .then(() => toast.success(`Status alterado para ${nextLabel}`))
         .catch(() => toast.danger('Erro ao alterar status.'))
     }
   }
@@ -1442,6 +1571,43 @@ export default function GanttView({
             <i className={`fa-solid ${showTable ? 'fa-table-columns' : 'fa-table'} text-xs`} />
             <span>{showTable ? 'Ocultar Tabela' : 'Mostrar Tabela'}</span>
           </Button>
+          {showTable && (
+            <div
+              className="flex items-center gap-0.5 rounded-lg border border-border bg-background/80 p-0.5 shadow-2xs"
+              title="Ativar ou desativar colunas da tabela"
+            >
+              <span className="px-1.5 text-[10px] font-medium text-muted-foreground">
+                <i className="fa-solid fa-sliders mr-1 text-[9px]" />
+                Colunas:
+              </span>
+              {(
+                [
+                  { key: 'category', label: 'Categoria' },
+                  { key: 'start', label: 'Início' },
+                  { key: 'due', label: 'Fim' },
+                ] as const
+              ).map(({ key, label }) => {
+                const active = visibleCols[key]
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleCol(key)}
+                    title={active ? `Ocultar coluna ${label}` : `Mostrar coluna ${label}`}
+                    className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition cursor-pointer ${
+                      active
+                        ? 'bg-primary/15 text-primary font-semibold'
+                        : 'text-muted-foreground/60 line-through hover:bg-muted hover:text-foreground'
+                    }`}
+                  >
+                    <i className={`fa-solid ${active ? 'fa-eye' : 'fa-eye-slash'} text-[9px]`} />
+                    <span>{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
           <span className="text-[11px] text-muted-foreground font-medium">
             {taskRows.length} tarefa{taskRows.length !== 1 ? 's' : ''}
             {(statusFilter.length > 0 || categoryFilter.length > 0) && (
@@ -1456,6 +1622,7 @@ export default function GanttView({
           <StatusFilter
             selected={statusFilter}
             onChange={setStatusFilter}
+            statuses={statuses}
             counts={statusCounts}
           />
           <CategoryFilter
@@ -1499,7 +1666,11 @@ export default function GanttView({
                 O grid_height da lib é header + padding + linhas - 10, ou seja
                 2px além do conteúdo da tabela (thead + linhas) — com extents
                 iguais, o sync 1:1 de scrollTop não briga com clamp no fim. */}
-            <div ref={tableRef} className="w-[880px] max-w-[62vw] shrink-0 overflow-y-auto overflow-x-hidden border-r border-border bg-background select-text pb-0.5">
+            <div
+              ref={tableRef}
+              style={{ width: tableWidth }}
+              className="max-w-[62vw] shrink-0 overflow-y-auto overflow-x-hidden border-r border-border bg-background select-text pb-0.5"
+            >
               <table className="w-full table-fixed border-collapse text-xs">
                 <thead>
                   <tr className="sticky top-0 z-20 border-b border-border bg-slate-100 dark:bg-slate-800" style={{ height: HEADER_HEIGHT }}>
@@ -1508,16 +1679,22 @@ export default function GanttView({
                     <th className="px-2 text-left font-bold text-slate-800 dark:text-slate-100">Tarefa & Tags</th>
                     <th className="w-16 px-1.5 text-center font-bold text-slate-800 dark:text-slate-100">Resp.</th>
                     <th className="w-32 px-1.5 text-left font-bold text-slate-800 dark:text-slate-100">Status</th>
-                    <th className="w-28 px-1.5 text-left font-bold text-slate-800 dark:text-slate-100">Categoria</th>
-                    <th className="w-28 px-1.5 text-left font-bold text-slate-800 dark:text-slate-100">Início</th>
-                    <th className="w-28 px-1.5 pr-2 text-left font-bold text-slate-800 dark:text-slate-100">Fim</th>
+                    {visibleCols.category && (
+                      <th className="w-28 px-1.5 text-left font-bold text-slate-800 dark:text-slate-100">Categoria</th>
+                    )}
+                    {visibleCols.start && (
+                      <th className="w-28 px-1.5 text-left font-bold text-slate-800 dark:text-slate-100">Início</th>
+                    )}
+                    {visibleCols.due && (
+                      <th className="w-28 px-1.5 pr-2 text-left font-bold text-slate-800 dark:text-slate-100">Fim</th>
+                    )}
                   </tr>
                 </thead>
                 <Droppable droppableId="gantt-tabela">
                   {(dropProvided) => (
                 <tbody ref={dropProvided.innerRef} {...dropProvided.droppableProps}>
                   {rows.length === 0 ? (
-                    <tr><td colSpan={8} className="p-4 text-center text-muted-foreground">{categoryFilter.length > 0 ? 'Nenhuma tarefa com essa categoria.' : 'Nenhuma tarefa encontrada.'}</td></tr>
+                    <tr><td colSpan={totalCols} className="p-4 text-center text-muted-foreground">{categoryFilter.length > 0 ? 'Nenhuma tarefa com essa categoria.' : 'Nenhuma tarefa encontrada.'}</td></tr>
                   ) : (
                     rows.map((row) => {
                       // ---- Add-subtask row (abre o modal de subtarefa; fora do DnD) ----
@@ -1529,7 +1706,7 @@ export default function GanttView({
                               if (parentTask) openSubtaskModal(parentTask)
                             }}>
                             <td className="w-8 px-1" />
-                            <td colSpan={7}>
+                            <td colSpan={totalCols - 1}>
                               <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground/50 group-hover/addrow:text-primary transition"
                                 style={{ paddingLeft: `${row.depth * 14 + 8}px` }}>
                                 <span className="flex size-4 items-center justify-center rounded border border-dashed border-muted-foreground/30 group-hover/addrow:border-primary/50 transition">
@@ -1625,32 +1802,17 @@ export default function GanttView({
 
                           {/* Assignee */}
                           <td className="w-16 px-1 text-center" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-center -space-x-1">
-                              {(() => {
-                                const assigneeIds = task.assignees && task.assignees.length > 0 ? task.assignees : task.assigned_to ? [task.assigned_to] : []
-                                if (assigneeIds.length === 0) {
-                                  return (
-                                    <button type="button" onClick={() => onOpenTask(task)} title="Atribuir responsável"
-                                      className="flex size-6 items-center justify-center rounded-full border border-dashed border-border/80 text-muted-foreground/50 hover:text-primary hover:border-primary transition cursor-pointer text-[9px]">
-                                      <i className="fa-solid fa-plus text-[8px]" />
-                                    </button>
-                                  )
+                            <div className="flex items-center justify-center">
+                              <AssigneePopover
+                                task={task}
+                                currentUserId={currentUserId}
+                                onUpdateAssignees={(next, primary) =>
+                                  updateTask({
+                                    id: task.id,
+                                    patch: { assignees: next, assigned_to: primary },
+                                  })
                                 }
-                                return assigneeIds.map((userId) => {
-                                  const member = memberOf(userId)
-                                  const displayName = member?.full_name || member?.username || 'Responsável'
-                                  const initials = (member?.username || displayName || userId).slice(0, 2).toUpperCase()
-                                  return (
-                                    <button key={userId} type="button" onClick={() => onOpenTask(task)} title={displayName}
-                                      className="flex size-6 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white shadow-2xs transition hover:scale-115 hover:z-10 cursor-pointer ring-1.5 ring-background overflow-hidden"
-                                      style={{ backgroundColor: userColor(userId) }}>
-                                      {member?.avatar_url ? (
-                                        <img src={member.avatar_url} alt={displayName} className="size-full object-cover" onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }} />
-                                      ) : initials}
-                                    </button>
-                                  )
-                                })
-                              })()}
+                              />
                             </div>
                           </td>
 
@@ -1658,6 +1820,7 @@ export default function GanttView({
                           <td className="w-32 px-1.5">
                             <StatusSelect
                               value={task.status}
+                              statuses={statuses}
                               onChange={(s) => handleStatusChange(task, s)}
                               ariaLabel={`Status de ${task.title}`}
                               size="sm"
@@ -1665,26 +1828,32 @@ export default function GanttView({
                           </td>
 
                           {/* Categories */}
-                          <td className="px-1.5 overflow-hidden" onClick={(e) => e.stopPropagation()}>
-                            <GanttCategoryCell
-                              task={task}
-                              onSave={(categories) => handleCategoriesChange(task, categories)}
-                            />
-                          </td>
+                          {visibleCols.category && (
+                            <td className="px-1.5 overflow-hidden" onClick={(e) => e.stopPropagation()}>
+                              <GanttCategoryCell
+                                task={task}
+                                onSave={(categories) => handleCategoriesChange(task, categories)}
+                              />
+                            </td>
+                          )}
 
                           {/* Start date */}
-                          <td className="px-1.5">
-                            <DateInput value={task.start_date ?? ''} ariaLabel={`Início de ${task.title}`}
-                              onChange={(iso) => handleDateChange(task, 'start_date', iso)}
-                              className="w-full rounded-md border border-border/50 bg-background px-1.5 py-0.5 text-xs text-foreground shadow-2xs outline-none transition hover:border-border focus:border-primary" />
-                          </td>
+                          {visibleCols.start && (
+                            <td className="px-1.5">
+                              <DateInput value={task.start_date ?? ''} ariaLabel={`Início de ${task.title}`}
+                                onChange={(iso) => handleDateChange(task, 'start_date', iso)}
+                                className="w-full rounded-md border border-border/50 bg-background px-1.5 py-0.5 text-xs text-foreground shadow-2xs outline-none transition hover:border-border focus:border-primary" />
+                            </td>
+                          )}
 
                           {/* Due date */}
-                          <td className="px-1.5 pr-2">
-                            <DateInput value={task.due_date ?? ''} ariaLabel={`Conclusão de ${task.title}`}
-                              onChange={(iso) => handleDateChange(task, 'due_date', iso)}
-                              className={`w-full rounded-md border border-border/50 bg-background px-1.5 py-0.5 text-xs text-foreground shadow-2xs outline-none transition hover:border-border focus:border-primary ${isOverdue ? 'border-rose-500/60 font-semibold text-rose-600' : ''}`} />
-                          </td>
+                          {visibleCols.due && (
+                            <td className="px-1.5 pr-2">
+                              <DateInput value={task.due_date ?? ''} ariaLabel={`Conclusão de ${task.title}`}
+                                onChange={(iso) => handleDateChange(task, 'due_date', iso)}
+                                className={`w-full rounded-md border border-border/50 bg-background px-1.5 py-0.5 text-xs text-foreground shadow-2xs outline-none transition hover:border-border focus:border-primary ${isOverdue ? 'border-rose-500/60 font-semibold text-rose-600' : ''}`} />
+                            </td>
+                          )}
                         </tr>
                           )}
                         </Draggable>
@@ -1744,7 +1913,7 @@ export default function GanttView({
           style={{ top: contextMenu.y, left: contextMenu.x }}>
           <div className="border-b border-border px-3 py-1.5">
             <p className="truncate text-[11px] font-semibold text-foreground max-w-[200px]">{contextMenu.task.title}</p>
-            <p className="text-[10px] text-muted-foreground">{STATUS_LABELS[contextMenu.task.status]}</p>
+            <p className="text-[10px] text-muted-foreground">{getStatusLabel(contextMenu.task.status, statuses)}</p>
           </div>
 
           <button type="button" className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-foreground transition hover:bg-muted" onClick={() => { onOpenTask(contextMenu.task); setContextMenu(null) }}>
@@ -1805,20 +1974,20 @@ export default function GanttView({
           {dragHint.mode === 'start' && (
             <>
               <i className="fa-solid fa-calendar-day text-primary" />
-              <span>Início: {dragHint.startIso ? formatDate(dragHint.startIso) : '— sem data —'}</span>
+              <span>Início: {dragHint.startIso ? formatDateWithWeekday(dragHint.startIso) : '— sem data —'}</span>
             </>
           )}
           {dragHint.mode === 'due' && (
             <>
               <i className="fa-solid fa-flag-checkered text-emerald-600" />
-              <span>Fim: {dragHint.dueIso ? formatDate(dragHint.dueIso) : '— sem data —'}</span>
+              <span>Fim: {dragHint.dueIso ? formatDateWithWeekday(dragHint.dueIso) : '— sem data —'}</span>
             </>
           )}
           {dragHint.mode === 'move' && (
             <>
               <i className="fa-solid fa-arrows-left-right text-primary" />
               <span>
-                {dragHint.startIso ? formatDate(dragHint.startIso) : '—'} → {dragHint.dueIso ? formatDate(dragHint.dueIso) : '—'}
+                {dragHint.startIso ? formatDateWithWeekday(dragHint.startIso) : '—'} → {dragHint.dueIso ? formatDateWithWeekday(dragHint.dueIso) : '—'}
               </span>
             </>
           )}

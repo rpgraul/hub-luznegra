@@ -8,16 +8,17 @@ import {
 import { toast, Button } from '@heroui/react'
 import TaskCard from '@/components/tasks/TaskCard'
 import { useTaskCommentCounts } from '@/hooks/useTaskCommentCounts'
-import { STATUS_COLORS, STATUS_LABELS } from '@/utils/status'
-import { TASK_STATUSES } from '@/hooks/useTasks'
+import { DEFAULT_STATUS_CONFIGS } from '@/utils/status'
+import { duplicateTaskTree, isDescendantTask } from '@/utils/taskTree'
 import type { ProjectMember } from '@/lib/api/members'
 import type { NewTaskInput } from '@/lib/api/tasks'
-import type { Project, Task, TaskStatus } from '@/types/database'
+import type { KanbanStatusConfig, Project, Task, TaskStatus } from '@/types/database'
 
 interface KanbanViewProps {
   tasks: Task[]
   projectId: string | null
   projects: Project[]
+  statuses?: KanbanStatusConfig[]
   currentUserId: string
   onOpenTask: (task: Task) => void
   onOpenNewTask: () => void
@@ -35,7 +36,10 @@ interface KanbanViewProps {
 
 export default function KanbanView({
   tasks,
+  projectId,
   projects,
+  statuses,
+  currentUserId,
   onOpenTask,
   onOpenNewTask,
   moveTaskStatus,
@@ -47,13 +51,20 @@ export default function KanbanView({
 }: KanbanViewProps) {
   const [showSubtasksAsCards, setShowSubtasksAsCards] = useState(false)
 
+  const columnsConfig = statuses && statuses.length > 0 ? statuses : DEFAULT_STATUS_CONFIGS
+  const statusIdSet = new Set(columnsConfig.map((c) => c.id))
+  const fallbackStatusId = columnsConfig[0]?.id ?? 'todo'
+
   const projectById = new Map(projects.map((project) => [project.id, project]))
   const taskById = new Map(tasks.map((task) => [task.id, task]))
   const { counts: commentCounts } = useTaskCommentCounts()
 
-  // Partition top-level and subtasks
   const topLevelTasks = tasks.filter((task) => !task.parent_id)
   const displayTasks = showSubtasksAsCards ? tasks : topLevelTasks
+
+  function effectiveStatus(task: Task): string {
+    return statusIdSet.has(task.status) ? task.status : fallbackStatusId
+  }
 
   function handleToggleDone(task: Task) {
     const nextStatus: TaskStatus = task.status === 'done' ? 'todo' : 'done'
@@ -85,24 +96,49 @@ export default function KanbanView({
         assigned_to: parent.assigned_to,
       })
       toast.success('Subtarefa adicionada!')
-    } catch (error) {
+    } catch {
       toast.danger('Erro ao criar subtarefa.')
     }
   }
 
+  function handleMoveSubtaskToParent(subtaskId: string, targetParentId: string) {
+    const subtask = taskById.get(subtaskId)
+    const targetParent = taskById.get(targetParentId)
+    if (!subtask || !targetParent || !updateTask) return
+    if (subtask.parent_id === targetParent.id) return
+    if (isDescendantTask(targetParent.id, subtask.id, taskById)) {
+      toast.danger('Não é possível mover uma subtarefa para dentro de si mesma.')
+      return
+    }
+    const patch: Partial<Task> = { parent_id: targetParent.id }
+    if (targetParent.project_id && targetParent.project_id !== subtask.project_id) {
+      patch.project_id = targetParent.project_id
+    }
+    void updateTask({ id: subtask.id, patch })
+      .then(() => toast.success(`Subtarefa movida para "${targetParent.title}".`))
+      .catch(() => toast.danger('Erro ao mover subtarefa.'))
+  }
+
+  function handleDuplicateSubtaskToParent(subtaskId: string, targetParentId: string) {
+    const subtask = taskById.get(subtaskId)
+    const targetParent = taskById.get(targetParentId)
+    const targetProjectId = targetParent?.project_id ?? subtask?.project_id ?? projectId
+    if (!subtask || !targetParent || !targetProjectId) return
+    void duplicateTaskTree(subtask, targetParent.id, targetProjectId, tasks, createTask)
+      .then(() => toast.success(`Subtarefa duplicada em "${targetParent.title}".`))
+      .catch(() => toast.danger('Erro ao duplicar subtarefa.'))
+  }
+
   function columnSorted(status: TaskStatus, source: Task[]): Task[] {
     return source
-      .filter((task) => task.status === status)
+      .filter((task) => effectiveStatus(task) === status)
       .sort((a, b) => a.order_index - b.order_index)
   }
 
-  // Persiste a ordem global (0..N-1 sobre os cards exibidos) preservando a
-  // ordem relativa dentro de cada coluna. Evita colisão de order_index entre
-  // colunas que fazia o card "voltar" após o refetch.
   function persistGlobalOrder(columns: Map<TaskStatus, Task[]>) {
     const orderedIds: string[] = []
-    for (const status of TASK_STATUSES) {
-      for (const task of columns.get(status) ?? []) orderedIds.push(task.id)
+    for (const col of columnsConfig) {
+      for (const task of columns.get(col.id) ?? []) orderedIds.push(task.id)
     }
     if (orderedIds.length === 0) return
     const persist = reorderMany
@@ -118,12 +154,11 @@ export default function KanbanView({
     })
   }
 
-  function persistColumnOrder(ordered: Task[]) {
+  function persistColumnOrder(status: string, ordered: Task[]) {
     if (ordered.length === 0) return
-    const status = ordered[0].status
     const columns = new Map<TaskStatus, Task[]>()
-    for (const s of TASK_STATUSES) {
-      columns.set(s, s === status ? ordered : columnSorted(s, displayTasks))
+    for (const col of columnsConfig) {
+      columns.set(col.id, col.id === status ? ordered : columnSorted(col.id, displayTasks))
     }
     persistGlobalOrder(columns)
   }
@@ -139,33 +174,31 @@ export default function KanbanView({
 
     try {
       if (fromStatus === toStatus) {
-        const columnTasks = displayTasks
-          .filter((task) => task.status === fromStatus)
-          .sort((a, b) => a.order_index - b.order_index)
+        const columnTasks = columnSorted(fromStatus, displayTasks)
         const movedIndex = columnTasks.findIndex((task) => task.id === draggableId)
         if (movedIndex === -1) return
         const [moved] = columnTasks.splice(movedIndex, 1)
         columnTasks.splice(destination.index, 0, moved)
-        persistColumnOrder(columnTasks)
+        persistColumnOrder(fromStatus, columnTasks)
       } else {
         void moveTaskStatus({ id: draggableId, status: toStatus }).then(() => {
           const destTasks = displayTasks
-            .filter((task) => task.status === toStatus && task.id !== draggableId)
+            .filter((task) => effectiveStatus(task) === toStatus && task.id !== draggableId)
             .sort((a, b) => a.order_index - b.order_index)
           const moved = taskById.get(draggableId)
           if (!moved) return
           destTasks.splice(destination.index, 0, { ...moved, status: toStatus })
           const columns = new Map<TaskStatus, Task[]>()
-          for (const s of TASK_STATUSES) {
-            if (s === toStatus) columns.set(s, destTasks)
-            else if (s === fromStatus)
+          for (const col of columnsConfig) {
+            if (col.id === toStatus) columns.set(col.id, destTasks)
+            else if (col.id === fromStatus)
               columns.set(
-                s,
+                col.id,
                 displayTasks
-                  .filter((task) => task.status === s && task.id !== draggableId)
+                  .filter((task) => effectiveStatus(task) === col.id && task.id !== draggableId)
                   .sort((a, b) => a.order_index - b.order_index),
               )
-            else columns.set(s, columnSorted(s, displayTasks))
+            else columns.set(col.id, columnSorted(col.id, displayTasks))
           }
           persistGlobalOrder(columns)
         })
@@ -211,9 +244,24 @@ export default function KanbanView({
           </span>
         </div>
 
-        <div>
-          <span className="text-[11px] text-muted-foreground">
-            Arraste os cartões entre as colunas
+        <div className="flex items-center gap-2">
+          {projectId && (
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('hub:edit-project-kanban', { detail: { projectId } }),
+                )
+              }
+              title="Configurar colunas/status deste projeto"
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted transition cursor-pointer"
+            >
+              <i className="fa-solid fa-sliders text-[10px] text-primary" />
+              <span>Configurar Status</span>
+            </button>
+          )}
+          <span className="hidden md:inline text-[11px] text-muted-foreground">
+            Arraste cartões entre colunas • Arraste subtarefas entre cartões (Ctrl duplica)
           </span>
         </div>
       </div>
@@ -222,27 +270,25 @@ export default function KanbanView({
       <div className="min-h-0 flex-1 overflow-x-auto p-4">
         <DragDropContext onDragEnd={onDragEnd}>
           <div className="flex h-full gap-3.5">
-            {TASK_STATUSES.map((status) => {
-              const columnTasks = displayTasks
-                .filter((task) => task.status === status)
-                .sort((a, b) => a.order_index - b.order_index)
+            {columnsConfig.map((col) => {
+              const columnTasks = columnSorted(col.id, displayTasks)
 
               return (
                 <div
-                  key={status}
+                  key={col.id}
                   className="flex h-full w-72 shrink-0 flex-col rounded-md border border-border bg-muted/30 shadow-2xs"
                 >
                   {/* Column Header */}
                   <div
                     className="flex items-center gap-2 border-b border-border/80 bg-card/70 px-3 py-2.5 rounded-t-md"
-                    style={{ borderTop: `3px solid ${STATUS_COLORS[status]}` }}
+                    style={{ borderTop: `3px solid ${col.color}` }}
                   >
                     <span
                       className="size-2 rounded-full shadow-2xs"
-                      style={{ backgroundColor: STATUS_COLORS[status] }}
+                      style={{ backgroundColor: col.color }}
                     />
                     <h2 className="text-xs font-bold text-foreground">
-                      {STATUS_LABELS[status]}
+                      {col.label}
                     </h2>
                     <span className="ml-auto rounded-full bg-background border border-border px-2 py-0.2 text-[10px] font-bold text-muted-foreground">
                       {columnTasks.length}
@@ -250,7 +296,7 @@ export default function KanbanView({
                   </div>
 
                   {/* Column Droppable Area */}
-                  <Droppable droppableId={status}>
+                  <Droppable droppableId={col.id}>
                     {(provided, snapshot) => (
                       <div
                         ref={provided.innerRef}
@@ -288,17 +334,20 @@ export default function KanbanView({
                                   <TaskCard
                                     task={task}
                                     subtasks={directSubtasks}
+                                    currentUserId={currentUserId}
                                     onOpen={onOpenTask}
                                     onToggleDone={handleToggleDone}
                                     onToggleSubtask={handleToggleSubtask}
                                     onCreateSubtask={handleCreateSubtask}
                                     onUpdateTask={updateTask}
+                                    onMoveSubtaskToParent={handleMoveSubtaskToParent}
+                                    onDuplicateSubtaskToParent={handleDuplicateSubtaskToParent}
                                     compact={false}
                                     parentTaskTitle={parent?.title}
                                     memberOf={memberOf}
                                     commentCount={commentCounts.get(task.id) ?? 0}
                                     project={
-                                      task.project_id
+                                      !projectId && task.project_id
                                         ? projectById.get(task.project_id)
                                         : null
                                     }

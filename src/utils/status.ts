@@ -1,6 +1,12 @@
-import type { TaskPriority, TaskStatus } from '@/types/database'
+import type {
+  KanbanStatusConfig,
+  Project,
+  ProjectFolder,
+  TaskPriority,
+  TaskStatus,
+} from '@/types/database'
 
-export const STATUS_LABELS: Record<TaskStatus, string> = {
+export const STATUS_LABELS: Record<string, string> = {
   uncertain: 'Incerto',
   backlog: 'Backlog',
   todo: 'A Fazer',
@@ -11,7 +17,7 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   done: 'Concluído',
 }
 
-export const STATUS_COLORS: Record<TaskStatus, string> = {
+export const STATUS_COLORS: Record<string, string> = {
   uncertain: '#9CA3AF',
   backlog: '#6B7280',
   todo: '#3B82F6',
@@ -21,6 +27,14 @@ export const STATUS_COLORS: Record<TaskStatus, string> = {
   funded: '#84CC16',
   done: '#10B981',
 }
+
+export const DEFAULT_STATUS_CONFIGS: KanbanStatusConfig[] = Object.keys(
+  STATUS_LABELS,
+).map((id) => ({
+  id,
+  label: STATUS_LABELS[id],
+  color: STATUS_COLORS[id],
+}))
 
 export const PRIORITY_LABELS: Record<TaskPriority, string> = {
   low: 'Baixa',
@@ -36,43 +50,76 @@ export const PRIORITY_ICONS: Record<TaskPriority, string> = {
   urgent: 'fa-triangle-exclamation',
 }
 
+/** Resolve a lista de status efetiva: Projeto -> Pasta -> Padrão global. */
+export function resolveProjectStatuses(
+  project?: Project | null,
+  folder?: ProjectFolder | null,
+): KanbanStatusConfig[] {
+  if (project?.kanban_statuses && project.kanban_statuses.length > 0) {
+    return project.kanban_statuses
+  }
+  if (folder?.kanban_statuses && folder.kanban_statuses.length > 0) {
+    return folder.kanban_statuses
+  }
+  return DEFAULT_STATUS_CONFIGS
+}
+
+export function getStatusColor(
+  status: TaskStatus,
+  statuses?: KanbanStatusConfig[],
+): string {
+  const custom = statuses?.find((s) => s.id === status)
+  if (custom) return custom.color
+  return STATUS_COLORS[status] ?? '#64748b'
+}
+
+export function getStatusLabel(
+  status: TaskStatus,
+  statuses?: KanbanStatusConfig[],
+): string {
+  const custom = statuses?.find((s) => s.id === status)
+  if (custom) return custom.label
+  return STATUS_LABELS[status] ?? status
+}
+
 export function statusColor(status: TaskStatus): string {
-  return STATUS_COLORS[status]
+  return getStatusColor(status)
+}
+
+export function statusSoftBg(status: TaskStatus, statuses?: KanbanStatusConfig[]): string {
+  return `${getStatusColor(status, statuses)}1F`
+}
+
+export function statusBorder(status: TaskStatus, statuses?: KanbanStatusConfig[]): string {
+  return `${getStatusColor(status, statuses)}66`
 }
 
 /**
- * Fundo translúcido (~12%) na cor do status — pills sutis.
- * (As cores são hex de 6 dígitos, então dá para anexar o alfa.)
+ * Cor de texto sobre o fundo sólido de uma cor hex.
  */
-export function statusSoftBg(status: TaskStatus): string {
-  return `${STATUS_COLORS[status]}1F`
-}
-
-/** Borda suave (~40%) na cor do status — pills sutis. */
-export function statusBorder(status: TaskStatus): string {
-  return `${STATUS_COLORS[status]}66`
-}
-
-/**
- * Cor de texto sobre o fundo sólido do status (sem borda).
- * Compara o contraste WCAG de branco vs. cinza bem escuro sobre a cor
- * do status e retorna o vencedor — sempre o melhor contraste.
- */
-export function statusInkOn(status: TaskStatus): '#FFFFFF' | '#222222' {
-  const hex = STATUS_COLORS[status].replace('#', '')
+export function statusInkOnHex(hexColor: string): '#FFFFFF' | '#222222' {
+  const hex = hexColor.replace('#', '')
+  if (hex.length !== 6) return '#FFFFFF'
   const channel = (i: number): number => {
     const v = parseInt(hex.slice(i, i + 2), 16) / 255
     return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
   }
   const lum = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
-  const lumDark = 0.0159 // #222222
+  const lumDark = 0.0159
   const contrastWhite = 1.05 / (lum + 0.05)
   const contrastDark = (lum + 0.05) / (lumDark + 0.05)
   return contrastWhite >= contrastDark ? '#FFFFFF' : '#222222'
 }
 
+export function statusInkOn(
+  status: TaskStatus,
+  statuses?: KanbanStatusConfig[],
+): '#FFFFFF' | '#222222' {
+  return statusInkOnHex(getStatusColor(status, statuses))
+}
+
 export function statusLabel(status: TaskStatus): string {
-  return STATUS_LABELS[status]
+  return getStatusLabel(status)
 }
 
 export const TASK_STATUSES = Object.keys(STATUS_LABELS) as TaskStatus[]

@@ -12,18 +12,20 @@ import CategoryFilter from '@/components/tasks/CategoryFilter'
 import StatusSelect from '@/components/tasks/StatusSelect'
 import TaskCommentsBadge from '@/components/tasks/TaskCommentsBadge'
 import PosVendaCardBlock from '@/components/tasks/PosVendaCardBlock'
+import AssigneePopover from '@/components/tasks/AssigneePopover'
 import { isPosVendaTask } from '@/utils/posVenda'
 import { useTaskCommentCounts } from '@/hooks/useTaskCommentCounts'
-import { userColor } from '@/utils/colors'
 import { categoryColors } from '@/utils/categories'
 import { applyVisibleOrderToFull, filterTasksFamily } from '@/utils/taskFilter'
+import { duplicateTaskTree, isDescendantTask } from '@/utils/taskTree'
 import { formatDate, todayIso } from '@/utils/format'
 import {
-  STATUS_LABELS,
+  getStatusLabel,
   TASK_PRIORITIES,
 } from '@/utils/status'
 import type { ProjectMember } from '@/lib/api/members'
-import type { Project, Task, TaskPriority, TaskStatus, StatusCorreios, Json } from '@/types/database'
+import type { NewTaskInput } from '@/lib/api/tasks'
+import type { KanbanStatusConfig, Project, Task, TaskPriority, TaskStatus, StatusCorreios, Json } from '@/types/database'
 
 interface ListViewProps {
   tasks: Task[]
@@ -31,10 +33,14 @@ interface ListViewProps {
   grouped: boolean
   /** Projeto ativo — trocar de projeto limpa o filtro de categoria. */
   activeProjectId?: string | null
+  statuses?: KanbanStatusConfig[]
+  currentUserId?: string
   onOpenTask: (task: Task) => void
   memberOf: (id: string | null) => ProjectMember | null
   moveTaskStatus: (args: { id: string; status: TaskStatus }) => Promise<unknown>
   updateTask?: (args: { id: string; patch: Partial<Task> }) => Promise<unknown>
+  createTask?: (input: NewTaskInput) => Promise<Task>
+  reorderMany?: (orderedIds: string[]) => Promise<unknown>
   deleteTask: (id: string) => Promise<unknown>
 }
 
@@ -125,58 +131,6 @@ const UNGROUPED_DROPPABLE_ID = 'lista-todas'
 
 function droppableIdForSection(projectId: string | null): string {
   return `lista-projeto-${projectId ?? 'sem-projeto'}`
-}
-
-function AssigneesCell({
-  task,
-  memberLookup,
-}: {
-  task: Task
-  memberLookup: (id: string | null) => ProjectMember | null
-}) {
-  const assigneeIds =
-    task.assignees && task.assignees.length > 0
-      ? task.assignees
-      : task.assigned_to
-        ? [task.assigned_to]
-        : []
-
-  if (assigneeIds.length === 0) {
-    return (
-      <span className="text-xs text-muted-foreground">— sem responsável —</span>
-    )
-  }
-
-  const members = assigneeIds
-    .map((id) => memberLookup(id))
-    .filter((m): m is ProjectMember => !!m)
-
-  return (
-    <div className="flex items-center -space-x-1.5 transition-all">
-      {members.map((member) => {
-        const name = member.full_name ?? member.username
-        const initials = name.slice(0, 2).toUpperCase()
-        return member.avatar_url ? (
-          <img
-            key={member.id}
-            src={member.avatar_url}
-            alt={name}
-            title={name}
-            className="size-6 shrink-0 rounded-full object-cover ring-2 ring-background shadow-2xs hover:scale-110 hover:z-10 transition-transform cursor-pointer"
-          />
-        ) : (
-          <span
-            key={member.id}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full ring-2 ring-background text-[10px] font-bold text-white shadow-2xs hover:scale-110 hover:z-10 transition-transform cursor-pointer"
-            style={{ backgroundColor: userColor(member.id) }}
-            title={name}
-          >
-            {initials}
-          </span>
-        )
-      })}
-    </div>
-  )
 }
 
 function CategoriesCell({
@@ -275,7 +229,9 @@ function TaskRow({
   depth,
   childrenCount,
   commentCount = 0,
-  memberOf: memberLookup,
+  statuses,
+  currentUserId,
+  onUpdateAssignees,
   onToggleDone,
   onChangeStatus,
   onCommitField,
@@ -288,7 +244,11 @@ function TaskRow({
   dragRef,
   dragProps,
   handleProps,
-}: TaskRowProps) {
+}: Omit<TaskRowProps, 'memberOf'> & {
+  statuses?: KanbanStatusConfig[]
+  currentUserId?: string
+  onUpdateAssignees?: (next: string[], primary: string | null) => void
+}) {
   const isChild = depth > 0
   const isDone = task.status === 'done'
   const overdue =
@@ -510,14 +470,19 @@ function TaskRow({
       </td>
 
       {/* Assignees */}
-      <td className="px-3 py-2">
-        <AssigneesCell task={task} memberLookup={memberLookup} />
+      <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+        <AssigneePopover
+          task={task}
+          currentUserId={currentUserId}
+          onUpdateAssignees={(next, primary) => onUpdateAssignees?.(next, primary)}
+        />
       </td>
 
       {/* Status (Clickable Dropdown) */}
       <td onClick={(e) => e.stopPropagation()} className="px-3 py-2">
         <StatusSelect
           value={task.status}
+          statuses={statuses}
           onChange={(s) => onChangeStatus(task, s)}
           ariaLabel={`Status de ${task.title}`}
           size="sm"
@@ -614,12 +579,15 @@ interface TasksTableProps {
 function TasksTable({
   rows,
   emptyMessage,
+  statuses,
+  currentUserId,
+  showProjectBadge,
+  onUpdateAssignees,
   onToggleDone,
   onChangeStatus,
   onCommitField,
   onOpen,
   onUpdateStatusCorreios,
-  memberOf,
   countSubtasks,
   commentCounts,
   projectById,
@@ -628,7 +596,12 @@ function TasksTable({
   currentSortDir,
   droppableId,
   manualMode,
-}: TasksTableProps) {
+}: Omit<TasksTableProps, 'memberOf'> & {
+  statuses?: KanbanStatusConfig[]
+  currentUserId?: string
+  showProjectBadge: boolean
+  onUpdateAssignees?: (taskId: string, next: string[], primary: string | null) => void
+}) {
   function renderSortIcon(field: SortField) {
     if (currentSortField !== field) {
       return <i className="fa-solid fa-sort ml-1 text-[10px] opacity-40 group-hover:opacity-100" />
@@ -724,11 +697,9 @@ function TasksTable({
                   </td>
                 </tr>
               )}
-              {(() => {
-                let topIndex = -1
-                return rows.map(({ task, depth }) => {
+              {rows.map(({ task, depth }, rowIdx) => {
                   const project =
-                    task.project_id && projectById
+                    showProjectBadge && task.project_id && projectById
                       ? projectById.get(task.project_id)
                       : null
                   const rowProps = {
@@ -736,7 +707,12 @@ function TasksTable({
                     depth,
                     childrenCount: countSubtasks(task),
                     commentCount: commentCounts.get(task.id) ?? 0,
-                    memberOf,
+                    statuses,
+                    currentUserId,
+                    onUpdateAssignees: onUpdateAssignees
+                      ? (next: string[], primary: string | null) =>
+                          onUpdateAssignees(task.id, next, primary)
+                      : undefined,
                     onToggleDone,
                     onChangeStatus,
                     onCommitField,
@@ -748,11 +724,9 @@ function TasksTable({
                     projectColor: project?.color,
                     manualMode,
                   }
-                  if (manualMode && depth === 0) {
-                    topIndex += 1
-                    const dragIndex = topIndex
+                  if (manualMode) {
                     return (
-                      <Draggable key={task.id} draggableId={task.id} index={dragIndex}>
+                      <Draggable key={task.id} draggableId={task.id} index={rowIdx}>
                         {(dragProvided: DraggableProvided, snapshot) => (
                           <TaskRow
                             {...rowProps}
@@ -766,8 +740,7 @@ function TasksTable({
                     )
                   }
                   return <TaskRow key={task.id} {...rowProps} />
-                })
-              })()}
+                })}
               {dropProvided.placeholder}
             </tbody>
           )}
@@ -782,16 +755,39 @@ export default function ListView({
   projects,
   grouped,
   activeProjectId,
+  statuses,
+  currentUserId,
   onOpenTask,
-  memberOf,
   moveTaskStatus,
   updateTask,
+  createTask,
 }: ListViewProps) {
   const [sortField, setSortField] = useState<SortField>('status')
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc')
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set())
   const [categoryFilter, setCategoryFilter] = useState<string[]>([])
   const { counts: commentCounts } = useTaskCommentCounts()
+  const ctrlPressedRef = useRef(false)
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Control' || e.ctrlKey) ctrlPressedRef.current = true
+    }
+    function onKeyUp(e: KeyboardEvent) {
+      if (e.key === 'Control' || !e.ctrlKey) ctrlPressedRef.current = false
+    }
+    function onBlur() {
+      ctrlPressedRef.current = false
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   // Trocar de projeto limpa o filtro de categoria: as categorias vêm das
   // tarefas do projeto ativo — filtro herdado de outro projeto deixa a
@@ -880,7 +876,11 @@ export default function ListView({
     rootParents.sort((a, b) => {
       let cmp = 0
       if (sortField === 'status') {
-        cmp = STATUS_ORDER[a.status] - STATUS_ORDER[b.status]
+        const idxA = statuses ? statuses.findIndex((s) => s.id === a.status) : -1
+        const idxB = statuses ? statuses.findIndex((s) => s.id === b.status) : -1
+        const ordA = idxA !== -1 ? idxA : (STATUS_ORDER[a.status] ?? 99)
+        const ordB = idxB !== -1 ? idxB : (STATUS_ORDER[b.status] ?? 99)
+        cmp = ordA - ordB
       } else if (sortField === 'priority') {
         cmp = PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority]
       } else if (sortField === 'due_date') {
@@ -961,11 +961,20 @@ export default function ListView({
 
   function handleChangeStatus(task: Task, nextStatus: TaskStatus) {
     if (task.status === nextStatus) return
+    const nextLabel = getStatusLabel(nextStatus, statuses)
     void moveTaskStatus({ id: task.id, status: nextStatus })
       .then(() =>
-        toast.success(`Status alterado para ${STATUS_LABELS[nextStatus]}`),
+        toast.success(`Status alterado para ${nextLabel}`),
       )
       .catch(() => toast.danger('Erro ao alterar status.'))
+  }
+
+  function handleUpdateAssignees(taskId: string, next: string[], primary: string | null) {
+    if (!updateTask) return
+    void updateTask({
+      id: taskId,
+      patch: { assignees: next, assigned_to: primary },
+    }).catch(() => toast.danger('Erro ao atualizar responsáveis.'))
   }
 
   function countSubtasks(task: Task) {
@@ -1003,25 +1012,96 @@ export default function ListView({
   function handleDragEnd(result: DropResult) {
     const { source, destination, draggableId } = result
     if (!destination) return
+    if (!updateTask) return
+
+    const sourceRows = rowsForDroppable(source.droppableId)
+    const draggedRow = sourceRows[source.index]
+    if (!draggedRow || draggedRow.task.id !== draggableId) return
+    const dragged = draggedRow.task
+    const tasksById = new Map(tasks.map((t) => [t.id, t]))
+
+    // Subtarefa: pode reordenar dentro do pai OU mover/duplicar (+Ctrl) para outra tarefa
+    if (draggedRow.depth > 0) {
+      const destRows = rowsForDroppable(destination.droppableId)
+      const reducedDest =
+        source.droppableId === destination.droppableId
+          ? destRows.filter((r) => r.task.id !== dragged.id)
+          : destRows
+
+      const targetIdx = Math.min(Math.max(0, destination.index - 1), reducedDest.length - 1)
+      const targetRow = reducedDest[targetIdx]
+      if (!targetRow) return
+
+      const targetParent = targetRow.task.parent_id
+        ? (tasksById.get(targetRow.task.parent_id) ?? targetRow.task)
+        : targetRow.task
+
+      if (!targetParent) return
+      if (isDescendantTask(targetParent.id, dragged.id, tasksById)) {
+        toast.danger('Não é possível mover uma subtarefa para dentro de si mesma.')
+        return
+      }
+
+      const targetProjectId = targetParent.project_id ?? dragged.project_id ?? activeProjectId
+      if (ctrlPressedRef.current && createTask && targetProjectId) {
+        void duplicateTaskTree(dragged, targetParent.id, targetProjectId, tasks, createTask)
+          .then(() => toast.success(`Subtarefa duplicada em "${targetParent.title}".`))
+          .catch(() => toast.danger('Erro ao duplicar subtarefa.'))
+        return
+      }
+
+      if (targetParent.id !== dragged.parent_id) {
+        const patch: Partial<Task> = { parent_id: targetParent.id }
+        if (targetProjectId && targetProjectId !== dragged.project_id) {
+          patch.project_id = targetProjectId
+        }
+        void updateTask({ id: dragged.id, patch })
+          .then(() => toast.success(`Subtarefa movida para "${targetParent.title}".`))
+          .catch(() => toast.danger('Erro ao mover subtarefa.'))
+        return
+      }
+
+      // Mesmo pai: reordena irmãos
+      if (source.index === destination.index) return
+      const siblings = tasks
+        .filter((t) => t.parent_id === dragged.parent_id)
+        .sort((a, b) => a.order_index - b.order_index)
+      const fromSibIdx = siblings.findIndex((t) => t.id === dragged.id)
+      if (fromSibIdx === -1) return
+      const [movedSib] = siblings.splice(fromSibIdx, 1)
+      let destSibPos = 0
+      for (let i = 0; i < destination.index && i < reducedDest.length; i++) {
+        if (reducedDest[i].task.parent_id === dragged.parent_id) destSibPos++
+      }
+      siblings.splice(Math.min(destSibPos, siblings.length), 0, movedSib)
+      void Promise.all(
+        siblings
+          .map((t, idx) => ({ t, idx }))
+          .filter(({ t, idx }) => t.order_index !== idx)
+          .map(({ t, idx }) => updateTask({ id: t.id, patch: { order_index: idx } })),
+      ).catch(() => toast.danger('Erro ao salvar a nova ordem.'))
+      return
+    }
+
     if (source.droppableId !== destination.droppableId) {
-      toast.danger('Arraste apenas dentro da mesma lista.')
+      toast.danger('Arraste tarefas principais apenas dentro da mesma lista.')
       return
     }
     if (source.index === destination.index) return
-    if (!updateTask) return
 
-    const visibleList = rowsForDroppable(source.droppableId)
+    const visibleList = sourceRows
       .filter((r) => r.depth === 0)
       .map((r) => r.task)
     const movedIndex = visibleList.findIndex((t) => t.id === draggableId)
     if (movedIndex === -1) return
     const [moved] = visibleList.splice(movedIndex, 1)
-    visibleList.splice(destination.index, 0, moved)
+    const reducedRows = sourceRows.filter((r) => r.task.id !== dragged.id)
+    let destTopPos = 0
+    for (let i = 0; i < destination.index && i < reducedRows.length; i++) {
+      if (reducedRows[i].depth === 0) destTopPos++
+    }
+    visibleList.splice(Math.min(destTopPos, visibleList.length), 0, moved)
 
-    // Reorder SOB filtro: permuta os slots globais dos topos visíveis na
-    // lista COMPLETA do escopo — as tarefas ocultas pelo filtro mantêm
-    // seus slots (antes renumerava 0..N a lista visível e corrompia os
-    // índices das ocultas).
     const fullList = fullTopTasksForDroppable(source.droppableId)
     const next =
       fullList.length > 0
@@ -1166,12 +1246,15 @@ export default function ListView({
                       <TasksTable
                         rows={sectionTasks}
                         emptyMessage={emptyMessage}
+                        statuses={statuses}
+                        currentUserId={currentUserId}
+                        showProjectBadge={!activeProjectId}
+                        onUpdateAssignees={handleUpdateAssignees}
                         onToggleDone={handleToggleDone}
                         onChangeStatus={handleChangeStatus}
                         onCommitField={handleCommitField}
                         onOpen={onOpenTask}
                         onUpdateStatusCorreios={handleUpdateStatusCorreios}
-                        memberOf={memberOf}
                         countSubtasks={countSubtasks}
                         commentCounts={commentCounts}
                         projectById={projectById}
@@ -1192,12 +1275,15 @@ export default function ListView({
             <TasksTable
               rows={rows}
               emptyMessage={emptyMessage}
+              statuses={statuses}
+              currentUserId={currentUserId}
+              showProjectBadge={!activeProjectId}
+              onUpdateAssignees={handleUpdateAssignees}
               onToggleDone={handleToggleDone}
               onChangeStatus={handleChangeStatus}
               onCommitField={handleCommitField}
               onOpen={onOpenTask}
               onUpdateStatusCorreios={handleUpdateStatusCorreios}
-              memberOf={memberOf}
               countSubtasks={countSubtasks}
               commentCounts={commentCounts}
               projectById={projectById}
