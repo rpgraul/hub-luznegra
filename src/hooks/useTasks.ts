@@ -163,8 +163,9 @@ export function useTasks(showAll: boolean) {
     },
     onSettled: () => {
       // Garante que o cache reflita o banco (subtarefas deletadas em
-      // cascata, mudanças de outros usuários, etc.)
+      // cascata, mudanças de outros usuários, etc.) e limpa notificações órfãs.
       void queryClient.invalidateQueries({ queryKey: KEY })
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
     },
   })
 
