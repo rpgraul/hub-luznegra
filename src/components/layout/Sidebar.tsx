@@ -13,6 +13,7 @@ interface SidebarProps {
   onEditProject?: (project: Project) => void
   onCreateFolder?: () => void
   onEditFolder?: (folder: ProjectFolder) => void
+  onMoveProjectToFolder?: (projectId: string, folderId: string | null) => void
   onOpenArchivedProjects?: () => void
   onOpenTrash?: () => void
   showAllTasks: boolean
@@ -36,6 +37,7 @@ export default function Sidebar({
   onEditProject,
   onCreateFolder,
   onEditFolder,
+  onMoveProjectToFolder,
   onOpenArchivedProjects,
   onOpenTrash,
   showAllTasks,
@@ -53,6 +55,8 @@ export default function Sidebar({
   const { user } = useAuth()
   const isCollaborator = user?.role === 'collaborator'
   const [collapsed, setCollapsed] = useState(false)
+  const [draggingProject, setDraggingProject] = useState<{ id: string; folderId: string | null } | null>(null)
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
 
   const folderStorageKey = user ? `hub:folders-expanded:${user.id}` : 'hub:folders-expanded'
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => {
@@ -396,14 +400,33 @@ export default function Sidebar({
         </div>
 
         <div className="flex-1 space-y-0.5 overflow-y-auto py-1 text-xs">
-          {/* All Projects Item */}
+          {/* All Projects Item (também aceita soltar projeto para tirar da pasta) */}
           <button
             type="button"
             onClick={() => onProjectChange(null)}
+            onDragOver={(e) => {
+              if (!draggingProject?.folderId) return
+              e.preventDefault()
+              e.dataTransfer.dropEffect = 'move'
+              if (dragOverTarget !== '__root__') setDragOverTarget('__root__')
+            }}
+            onDragLeave={() => {
+              if (dragOverTarget === '__root__') setDragOverTarget(null)
+            }}
+            onDrop={(e) => {
+              setDragOverTarget(null)
+              const pid = e.dataTransfer.getData('application/x-hub-project') || draggingProject?.id
+              if (!pid || !draggingProject?.folderId) return
+              e.preventDefault()
+              setDraggingProject(null)
+              onMoveProjectToFolder?.(pid, null)
+            }}
             className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 font-medium transition ${
-              activeProjectId === null && !searchQuery.trim()
-                ? 'bg-primary/15 font-semibold text-primary shadow-2xs'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+              dragOverTarget === '__root__'
+                ? 'ring-2 ring-primary bg-primary/10 text-primary'
+                : activeProjectId === null && !searchQuery.trim()
+                  ? 'bg-primary/15 font-semibold text-primary shadow-2xs'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
             }`}
           >
             <span className="flex items-center gap-2 truncate">
@@ -425,7 +448,32 @@ export default function Sidebar({
             )
 
             return (
-              <div key={folder.id} className="space-y-0.5">
+              <div
+                key={folder.id}
+                onDragOver={(e) => {
+                  if (!draggingProject || draggingProject.folderId === folder.id) return
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                  if (dragOverTarget !== folder.id) setDragOverTarget(folder.id)
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dragOverTarget === folder.id) {
+                    setDragOverTarget(null)
+                  }
+                }}
+                onDrop={(e) => {
+                  setDragOverTarget(null)
+                  const pid = e.dataTransfer.getData('application/x-hub-project') || draggingProject?.id
+                  if (!pid || draggingProject?.folderId === folder.id) return
+                  e.preventDefault()
+                  setDraggingProject(null)
+                  setExpandedFolders((prev) => new Set([...prev, folder.id]))
+                  onMoveProjectToFolder?.(pid, folder.id)
+                }}
+                className={`space-y-0.5 rounded-lg transition ${
+                  dragOverTarget === folder.id ? 'ring-2 ring-primary bg-primary/10' : ''
+                }`}
+              >
                 <div
                   onClick={() => toggleFolder(folder.id)}
                   className="group flex w-full items-center justify-between rounded-lg px-2 py-1.5 font-semibold text-foreground/85 hover:bg-muted cursor-pointer transition"
@@ -496,11 +544,22 @@ export default function Sidebar({
                         return (
                           <div
                             key={project.id}
+                            draggable={!isCollaborator}
+                            onDragStart={(e) => {
+                              if (isCollaborator) return
+                              e.dataTransfer.setData('application/x-hub-project', project.id)
+                              e.dataTransfer.effectAllowed = 'move'
+                              setDraggingProject({ id: project.id, folderId: folder.id })
+                            }}
+                            onDragEnd={() => {
+                              setDraggingProject(null)
+                              setDragOverTarget(null)
+                            }}
                             className={`group flex w-full items-center justify-between rounded-lg px-2 py-1.5 font-medium transition cursor-pointer ${
                               isActive
                                 ? 'bg-primary/15 font-semibold text-primary shadow-2xs'
                                 : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                            }`}
+                            } ${draggingProject?.id === project.id ? 'opacity-50' : ''}`}
                             onClick={() => onProjectChange(project.id)}
                           >
                             <span className="flex min-w-0 items-center gap-2 truncate">
@@ -547,6 +606,35 @@ export default function Sidebar({
             )
           })}
 
+          {/* Zona de drop para remover projeto da pasta */}
+          {draggingProject?.folderId && (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'move'
+                if (dragOverTarget !== '__root__') setDragOverTarget('__root__')
+              }}
+              onDragLeave={() => {
+                if (dragOverTarget === '__root__') setDragOverTarget(null)
+              }}
+              onDrop={(e) => {
+                setDragOverTarget(null)
+                const pid = e.dataTransfer.getData('application/x-hub-project') || draggingProject.id
+                e.preventDefault()
+                setDraggingProject(null)
+                onMoveProjectToFolder?.(pid, null)
+              }}
+              className={`my-1 flex items-center justify-center gap-1.5 rounded-lg border border-dashed px-2 py-2 text-[11px] font-semibold transition ${
+                dragOverTarget === '__root__'
+                  ? 'border-primary bg-primary/15 text-primary'
+                  : 'border-border text-muted-foreground'
+              }`}
+            >
+              <i className="fa-solid fa-arrow-up-from-bracket text-[10px]" />
+              <span>Solte aqui para tirar da pasta</span>
+            </div>
+          )}
+
           {/* Projetos soltos (fora de pastas) */}
           {projects.length === 0 ? (
             <div className="px-2 py-3 text-center text-xs text-muted-foreground">
@@ -559,11 +647,22 @@ export default function Sidebar({
               return (
                 <div
                   key={project.id}
+                  draggable={!isCollaborator}
+                  onDragStart={(e) => {
+                    if (isCollaborator) return
+                    e.dataTransfer.setData('application/x-hub-project', project.id)
+                    e.dataTransfer.effectAllowed = 'move'
+                    setDraggingProject({ id: project.id, folderId: null })
+                  }}
+                  onDragEnd={() => {
+                    setDraggingProject(null)
+                    setDragOverTarget(null)
+                  }}
                   className={`group flex w-full items-center justify-between rounded-lg px-2 py-1.5 font-medium transition cursor-pointer ${
                     isActive
                       ? 'bg-primary/15 font-semibold text-primary shadow-2xs'
                       : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                  }`}
+                  } ${draggingProject?.id === project.id ? 'opacity-50' : ''}`}
                   onClick={() => onProjectChange(project.id)}
                 >
                   <span className="flex min-w-0 items-center gap-2 truncate">

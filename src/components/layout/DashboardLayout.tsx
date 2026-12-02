@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { useAuth } from '@/hooks/useAuth'
 import { usePreferences } from '@/hooks/usePreferences'
 import { useTasks } from '@/hooks/useTasks'
-import { listProjects } from '@/lib/api/projects'
+import { listProjects, updateProject } from '@/lib/api/projects'
 import { listFolders } from '@/lib/api/folders'
 import {
   addViewToLayout,
@@ -189,6 +189,22 @@ export default function DashboardLayout({
     setEditingProject(null)
   }
 
+  async function handleMoveProjectToFolder(projectId: string, folderId: string | null) {
+    try {
+      await updateProject({ id: projectId, folder_id: folderId })
+      void queryClient.invalidateQueries({ queryKey: ['projects'] })
+      toast.success(
+        folderId
+          ? 'Projeto movido para a pasta.'
+          : 'Projeto movido para fora da pasta.',
+      )
+    } catch (err) {
+      toast.danger(
+        err instanceof Error ? err.message : 'Erro ao mover projeto.',
+      )
+    }
+  }
+
   function handleViewClick(view: DefaultView) {
     setLayout(singleViewInLayout(layout, view))
     setView(view)
@@ -291,6 +307,7 @@ export default function DashboardLayout({
           setEditingFolder(f)
           setFolderModalOpen(true)
         }}
+        onMoveProjectToFolder={handleMoveProjectToFolder}
         onOpenArchivedProjects={() => {
           if (isCollaborator) return
           setArchivedModalOpen(true)
