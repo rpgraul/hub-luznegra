@@ -101,8 +101,12 @@ export default function KanbanStatusEditor({
       {/* Cabeçalho compacto */}
       <div className="flex items-center justify-between text-[11px] text-muted-foreground">
         <span>
-          <strong className="text-foreground">{list.length}</strong> coluna{list.length !== 1 ? 's' : ''} no Kanban
-          {!isCustom && <span className="ml-1 opacity-75">(edite abaixo para personalizar)</span>}
+          <strong className="text-foreground">{list.length}</strong> status configurado{list.length !== 1 ? 's' : ''}
+          <span className="ml-1 opacity-75">
+            {!isCustom
+              ? '(edite abaixo para personalizar — vale para todas as visões)'
+              : '(vale para Gantt, Lista, Kanban e Calendário)'}
+          </span>
         </span>
         {isCustom && (
           <button
@@ -161,7 +165,7 @@ export default function KanbanStatusEditor({
                 type="button"
                 disabled={list.length <= 1}
                 onClick={() => removeItem(idx)}
-                title="Remover coluna"
+                title="Remover status"
                 className="flex size-5 items-center justify-center rounded text-rose-500/80 hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
               >
                 <i className="fa-solid fa-xmark text-[10px]" />

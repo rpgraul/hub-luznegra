@@ -10,6 +10,7 @@ import {
 } from '@heroui/react'
 import NotificationBell from '@/components/notifications/NotificationBell'
 import AvatarDropdown from '@/components/profile/AvatarDropdown'
+import { useAuth } from '@/hooks/useAuth'
 import {
   BUILTIN_PRESETS,
   type LayoutState,
@@ -100,6 +101,8 @@ export default function TopBar({
     setSavePresetOpen(false)
   }
 
+  const { user } = useAuth()
+  const isCollaborator = user?.role === 'collaborator'
   const activeViews = new Set(layout.views)
   const activeProject = projects.find((p) => p.id === activeProjectId)
 
@@ -135,6 +138,23 @@ export default function TopBar({
                 style={{ backgroundColor: activeProject.color || '#7b68ee' }}
               />
               <span>{activeProject.name}</span>
+              {!isCollaborator && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('hub:edit-project-kanban', {
+                        detail: { projectId: activeProject.id },
+                      }),
+                    )
+                  }
+                  title="Configurar status deste projeto"
+                  className="ml-1 inline-flex items-center gap-1 rounded-md border border-border/80 bg-background/80 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground hover:border-primary/50 hover:text-primary transition cursor-pointer"
+                >
+                  <i className="fa-solid fa-sliders text-[9px]" />
+                  <span className="hidden sm:inline">Status</span>
+                </button>
+              )}
             </>
           ) : (
             <>

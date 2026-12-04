@@ -17,7 +17,7 @@ import StatusFilter from '@/components/tasks/StatusFilter'
 import TaskCommentsBadge from '@/components/tasks/TaskCommentsBadge'
 import AssigneePopover from '@/components/tasks/AssigneePopover'
 import { useTaskCommentCounts } from '@/hooks/useTaskCommentCounts'
-import { getStatusColor, getStatusLabel } from '@/utils/status'
+import { getStatusColor, getStatusLabel, resolveStatusesByProjectId } from '@/utils/status'
 import { categoryColors, parseCategoriesText } from '@/utils/categories'
 import { applyVisibleOrderToFull, filterTasksFamily } from '@/utils/taskFilter'
 import { duplicateTaskTree, isDescendantTask } from '@/utils/taskTree'
@@ -28,12 +28,13 @@ import {
   type SubtaskDateConflict,
 } from '@/utils/subtaskDates'
 import { todayIso, formatDateWithWeekday } from '@/utils/format'
-import type { KanbanStatusConfig, Project, Task, TaskPriority, TaskStatus } from '@/types/database'
+import type { KanbanStatusConfig, Project, ProjectFolder, Task, TaskPriority, TaskStatus } from '@/types/database'
 import type { NewTaskInput } from '@/lib/api/tasks'
 
 interface GanttViewProps {
   tasks: Task[]
   projects?: Project[]
+  folders?: ProjectFolder[]
   activeProjectId?: string | null
   statuses?: KanbanStatusConfig[]
   onOpenTask: (task: Task) => void
@@ -271,6 +272,7 @@ function loadVisibleCols(): GanttVisibleCols {
 export default function GanttView({
   tasks,
   projects = [],
+  folders = [],
   activeProjectId,
   statuses,
   onOpenTask,
@@ -1820,7 +1822,11 @@ export default function GanttView({
                           <td className="w-32 px-1.5">
                             <StatusSelect
                               value={task.status}
-                              statuses={statuses}
+                              statuses={
+                                activeProjectId
+                                  ? statuses
+                                  : resolveStatusesByProjectId(task.project_id, projects, folders)
+                              }
                               onChange={(s) => handleStatusChange(task, s)}
                               ariaLabel={`Status de ${task.title}`}
                               size="sm"
@@ -2014,6 +2020,7 @@ export default function GanttView({
           }}
           parent={subtaskModalParent}
           projects={projects}
+          statuses={resolveStatusesByProjectId(subtaskModalParent?.project_id, projects, folders)}
           currentUserId={currentUserId ?? ''}
           createTask={createTask}
           updateTask={updateTask}

@@ -435,6 +435,7 @@ export default function DashboardLayout({
         open={createTaskOpen}
         onOpenChange={setCreateTaskOpen}
         projects={projects}
+        folders={folders}
         initialProjectId={preferences?.active_project_id ?? null}
         currentUserId={user.id}
         onCreate={handleCreateNewTask}

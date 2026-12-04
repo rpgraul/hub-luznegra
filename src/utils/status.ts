@@ -64,6 +64,20 @@ export function resolveProjectStatuses(
   return DEFAULT_STATUS_CONFIGS
 }
 
+/** Resolve a lista de status efetiva a partir de projectId + listas de projetos/pastas. */
+export function resolveStatusesByProjectId(
+  projectId: string | null | undefined,
+  projects: Project[],
+  folders: ProjectFolder[] = [],
+): KanbanStatusConfig[] {
+  if (!projectId) return DEFAULT_STATUS_CONFIGS
+  const project = projects.find((p) => p.id === projectId) ?? null
+  const folder = project?.folder_id
+    ? folders.find((f) => f.id === project.folder_id) ?? null
+    : null
+  return resolveProjectStatuses(project, folder)
+}
+
 export function getStatusColor(
   status: TaskStatus,
   statuses?: KanbanStatusConfig[],

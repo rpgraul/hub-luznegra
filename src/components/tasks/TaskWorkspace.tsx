@@ -413,6 +413,7 @@ export default function TaskWorkspace({
           <GanttView
             tasks={visibleTasks}
             projects={projects}
+            folders={folders}
             activeProjectId={activeProjectId}
             statuses={activeStatuses}
             onOpenTask={openTask}
@@ -449,6 +450,7 @@ export default function TaskWorkspace({
           <ListView
             tasks={visibleTasks}
             projects={projects}
+            folders={folders}
             grouped={(!activeProjectId || isSearching) && !focusedTaskId}
             activeProjectId={isSearching ? null : activeProjectId}
             statuses={activeStatuses}
@@ -546,6 +548,7 @@ export default function TaskWorkspace({
           autoOpenChatKey={chatKey}
           projectId={activeProjectId}
           projects={projects}
+          folders={folders}
           statuses={activeStatuses}
           creator={{
             currentUserId: user!.id,
@@ -564,6 +567,7 @@ export default function TaskWorkspace({
         open={createOpen}
         onOpenChange={setCreateOpen}
         projects={projects}
+        folders={folders}
         initialProjectId={activeProjectId}
         initialStartDate={createStartDate}
         currentUserId={user!.id}

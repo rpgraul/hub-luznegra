@@ -201,8 +201,8 @@ export default function FolderModal({
                   : 'border-transparent text-muted-foreground hover:text-foreground'
               }`}
             >
-              <i className="fa-solid fa-columns mr-1.5 text-[10px]" />
-              Kanban (Status)
+              <i className="fa-solid fa-circle-dot mr-1.5 text-[10px]" />
+              Status
             </button>
           </div>
 

@@ -20,6 +20,7 @@ import {
 import type { SerializedEditorState } from 'lexical'
 import type {
   Json,
+  KanbanStatusConfig,
   Project,
   Task,
   TaskPriority,
@@ -32,6 +33,7 @@ interface SubtaskModalProps {
   onOpenChange: (open: boolean) => void
   parent: Task | null
   projects: Project[]
+  statuses?: KanbanStatusConfig[]
   currentUserId: string
   createTask: (input: NewTaskInput) => Promise<Task>
   updateTask?: (args: { id: string; patch: Partial<Task> }) => Promise<unknown>
@@ -57,6 +59,7 @@ export default function SubtaskModal({
   onOpenChange,
   parent,
   projects,
+  statuses,
   currentUserId,
   createTask,
   updateTask,
@@ -269,6 +272,7 @@ export default function SubtaskModal({
                   <label className="block text-xs font-medium text-foreground/70">Status</label>
                   <StatusSelect
                     value={status}
+                    statuses={statuses}
                     onChange={setStatus}
                     ariaLabel="Status da subtarefa"
                     size="md"

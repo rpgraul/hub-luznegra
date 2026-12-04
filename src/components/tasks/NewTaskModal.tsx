@@ -9,11 +9,13 @@ import { CATEGORY_SUGGESTIONS, categoryColors } from '@/utils/categories'
 import {
   PRIORITY_LABELS,
   TASK_PRIORITIES,
+  resolveStatusesByProjectId,
 } from '@/utils/status'
 import type { SerializedEditorState } from 'lexical'
 import { normalizeLexicalForSave } from '@/utils/lexical'
 import type {
   Project,
+  ProjectFolder,
   TaskPriority,
   TaskStatus,
 } from '@/types/database'
@@ -42,6 +44,7 @@ interface NewTaskModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   projects: Project[]
+  folders?: ProjectFolder[]
   initialProjectId: string | null
   initialStartDate?: string | null
   currentUserId: string
@@ -59,6 +62,7 @@ export default function NewTaskModal({
   open,
   onOpenChange,
   projects,
+  folders = [],
   initialProjectId,
   initialStartDate,
   currentUserId,
@@ -89,12 +93,15 @@ export default function NewTaskModal({
 
   const titleRef = useRef<HTMLInputElement>(null)
   const { members } = useProjectMembers(projectId || null)
+  const projectStatuses = resolveStatusesByProjectId(projectId, projects, folders)
 
   useEffect(() => {
     if (!open) return
-    setProjectId(initialProjectId ?? projects[0]?.id ?? '')
+    const nextPid = initialProjectId ?? projects[0]?.id ?? ''
+    setProjectId(nextPid)
+    const initStatuses = resolveStatusesByProjectId(nextPid, projects, folders)
     setTitle('')
-    setStatus('todo')
+    setStatus(initStatuses.find((s) => s.id === 'todo')?.id ?? initStatuses[0]?.id ?? 'todo')
     setPriority('medium')
     setAssignees(currentUserId ? [currentUserId] : [])
     const initDate = initialStartDate ? initialStartDate.slice(0, 10) : ''
@@ -110,7 +117,14 @@ export default function NewTaskModal({
     setError(null)
     setSubmitting(false)
     setTimeout(() => titleRef.current?.focus(), 80)
-  }, [open, initialProjectId, initialStartDate, projects, currentUserId])
+  }, [open, initialProjectId, initialStartDate, projects, folders, currentUserId])
+
+  useEffect(() => {
+    if (!open) return
+    if (projectStatuses.length > 0 && !projectStatuses.some((s) => s.id === status)) {
+      setStatus(projectStatuses.find((s) => s.id === 'todo')?.id ?? projectStatuses[0].id)
+    }
+  }, [open, projectId, projectStatuses, status])
 
   function addCategory() {
     const clean = categoryInput.trim().toLowerCase().replace(/\s+/g, '-')
@@ -259,6 +273,7 @@ export default function NewTaskModal({
                     <label className="block text-xs font-medium text-foreground/70">Status</label>
                     <StatusSelect
                       value={status}
+                      statuses={projectStatuses}
                       onChange={setStatus}
                       ariaLabel="Status da nova tarefa"
                       size="md"

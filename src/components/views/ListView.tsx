@@ -21,15 +21,17 @@ import { duplicateTaskTree, isDescendantTask } from '@/utils/taskTree'
 import { formatDate, todayIso } from '@/utils/format'
 import {
   getStatusLabel,
+  resolveStatusesByProjectId,
   TASK_PRIORITIES,
 } from '@/utils/status'
 import type { ProjectMember } from '@/lib/api/members'
 import type { NewTaskInput } from '@/lib/api/tasks'
-import type { KanbanStatusConfig, Project, Task, TaskPriority, TaskStatus, StatusCorreios, Json } from '@/types/database'
+import type { KanbanStatusConfig, Project, ProjectFolder, Task, TaskPriority, TaskStatus, StatusCorreios, Json } from '@/types/database'
 
 interface ListViewProps {
   tasks: Task[]
   projects: Project[]
+  folders?: ProjectFolder[]
   grouped: boolean
   /** Projeto ativo — trocar de projeto limpa o filtro de categoria. */
   activeProjectId?: string | null
@@ -580,6 +582,8 @@ function TasksTable({
   rows,
   emptyMessage,
   statuses,
+  projects = [],
+  folders = [],
   currentUserId,
   showProjectBadge,
   onUpdateAssignees,
@@ -598,6 +602,8 @@ function TasksTable({
   manualMode,
 }: Omit<TasksTableProps, 'memberOf'> & {
   statuses?: KanbanStatusConfig[]
+  projects?: Project[]
+  folders?: ProjectFolder[]
   currentUserId?: string
   showProjectBadge: boolean
   onUpdateAssignees?: (taskId: string, next: string[], primary: string | null) => void
@@ -707,7 +713,10 @@ function TasksTable({
                     depth,
                     childrenCount: countSubtasks(task),
                     commentCount: commentCounts.get(task.id) ?? 0,
-                    statuses,
+                    statuses:
+                      !showProjectBadge
+                        ? statuses
+                        : resolveStatusesByProjectId(task.project_id, projects, folders),
                     currentUserId,
                     onUpdateAssignees: onUpdateAssignees
                       ? (next: string[], primary: string | null) =>
@@ -753,6 +762,7 @@ function TasksTable({
 export default function ListView({
   tasks,
   projects,
+  folders = [],
   grouped,
   activeProjectId,
   statuses,
@@ -1247,6 +1257,8 @@ export default function ListView({
                         rows={sectionTasks}
                         emptyMessage={emptyMessage}
                         statuses={statuses}
+                        projects={projects}
+                        folders={folders}
                         currentUserId={currentUserId}
                         showProjectBadge={!activeProjectId}
                         onUpdateAssignees={handleUpdateAssignees}
@@ -1276,6 +1288,8 @@ export default function ListView({
               rows={rows}
               emptyMessage={emptyMessage}
               statuses={statuses}
+              projects={projects}
+              folders={folders}
               currentUserId={currentUserId}
               showProjectBadge={!activeProjectId}
               onUpdateAssignees={handleUpdateAssignees}

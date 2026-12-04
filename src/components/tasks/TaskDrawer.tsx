@@ -29,9 +29,10 @@ import { formatDateTime, todayIso } from '@/utils/format'
 import {
   PRIORITY_LABELS,
   TASK_PRIORITIES,
+  resolveStatusesByProjectId,
 } from '@/utils/status'
 import type { SerializedEditorState } from 'lexical'
-import type { KanbanStatusConfig, Project, Task, TaskPriority, TaskStatus, Json } from '@/types/database'
+import type { KanbanStatusConfig, Project, ProjectFolder, Task, TaskPriority, TaskStatus, Json } from '@/types/database'
 
 interface TaskDrawerProps {
   open: boolean
@@ -39,6 +40,7 @@ interface TaskDrawerProps {
   task: Task | null
   projectId: string | null
   projects: Project[]
+  folders?: ProjectFolder[]
   statuses?: KanbanStatusConfig[]
   /** Sinal do workspace para abrir o chat direto (badge nas listagens). */
   autoOpenChatKey?: string | null
@@ -166,6 +168,7 @@ export default function TaskDrawer({
   task: initialTask,
   projectId,
   projects,
+  folders = [],
   statuses,
   creator,
   autoOpenChatKey,
@@ -1216,7 +1219,11 @@ export default function TaskDrawer({
                   <Label className="text-xs font-semibold text-foreground">Status</Label>
                   <StatusSelect
                     value={currentTask.status}
-                    statuses={statuses}
+                    statuses={
+                      currentTask.project_id
+                        ? resolveStatusesByProjectId(currentTask.project_id, projects, folders)
+                        : statuses
+                    }
                     onChange={(status) => commitTaskPatch({ status })}
                     ariaLabel="Alterar status"
                     size="md"
