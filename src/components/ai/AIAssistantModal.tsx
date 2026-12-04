@@ -437,6 +437,7 @@ export default function AIAssistantModal({
       if (response?.action && response.action.type !== 'none') {
         void queryClient.invalidateQueries({ queryKey: ['tasks'] })
         void queryClient.invalidateQueries({ queryKey: ['projects'] })
+        void queryClient.invalidateQueries({ queryKey: ['folders'] })
         void queryClient.invalidateQueries({ queryKey: ['notifications'] })
         void queryClient.invalidateQueries({ queryKey: ['links'] })
         void queryClient.invalidateQueries({ queryKey: ['hub_links'] })
@@ -464,6 +465,7 @@ export default function AIAssistantModal({
       // resposta — invalida para refletir o estado real sem F5.
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
       void queryClient.invalidateQueries({ queryKey: ['projects'] })
+      void queryClient.invalidateQueries({ queryKey: ['folders'] })
       void queryClient.invalidateQueries({ queryKey: ['notifications'] })
       setMessages((prev) => [
         ...prev,

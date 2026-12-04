@@ -39,6 +39,7 @@ interface AIAction {
     | 'draft_email'
     | 'create_link'
     | 'create_vendor'
+    | 'update_statuses'
     | 'none'
   params?: Record<string, unknown>
 }
@@ -88,9 +89,14 @@ Deno.serve(async (req) => {
     const isUserAdmin = userRole === 'admin'
     const isCollaborator = userRole === 'collaborator'
 
+    const { data: allFolders } = await admin
+      .from('project_folders')
+      .select('id, name, color, kanban_statuses')
+      .order('name', { ascending: true })
+
     const { data: allProjects } = await admin
       .from('projects')
-      .select('id, name, color, owner_id, archived, created_at')
+      .select('id, name, color, owner_id, folder_id, kanban_statuses, archived, created_at')
       .order('name', { ascending: true })
 
     let accessibleProjects = allProjects ?? []
@@ -216,10 +222,38 @@ Deno.serve(async (req) => {
       hubVendors = (rawVendors as any) ?? []
     }
 
+    const folderById = new Map((allFolders ?? []).map((f) => [f.id, f]))
+    const formatStatusesList = (list: unknown): string => {
+      if (!Array.isArray(list) || list.length === 0) return ''
+      return list
+        .map((s: { id?: string; label?: string; color?: string }) => `${s.label || s.id} [${s.id}]`)
+        .join(' -> ')
+    }
+    const foldersMap = (allFolders ?? []).length > 0
+      ? (allFolders ?? [])
+          .map((f) => {
+            const custom = formatStatusesList(f.kanban_statuses)
+            return `- [ID: ${f.id}] "${f.name}" (Status: ${custom || 'Padrão do sistema'})`
+          })
+          .join('\n')
+      : 'Nenhuma pasta cadastrada.'
+
     const membersMap = membersWithEmail
       .map((m) => `@${m.username} (${m.full_name || m.username}, email: ${m.email || 'não cadastrado'}, id: ${m.id})`)
       .join('\n')
-    const projectsMap = (projects ?? []).map((p) => `"${p.name}" (id: ${p.id})`).join(', ')
+    const projectsMap = (projects ?? [])
+      .map((p) => {
+        const folder = p.folder_id ? folderById.get(p.folder_id) : null
+        const pCustom = formatStatusesList(p.kanban_statuses)
+        const fCustom = folder ? formatStatusesList(folder.kanban_statuses) : ''
+        const statusDesc = pCustom
+          ? `Personalizado: ${pCustom}`
+          : fCustom
+            ? `Herdado da pasta "${folder?.name}": ${fCustom}`
+            : 'Padrão do sistema'
+        return `"${p.name}" (id: ${p.id}${folder ? `, pasta: "${folder.name}"` : ''}, status: ${statusDesc})`
+      })
+      .join('\n')
     const archivedProjectsMap = (archivedProjects ?? []).length > 0
       ? (archivedProjects ?? []).map((p) => `- [ID: ${p.id}] "${p.name}" (Arquivado)`).join('\n')
       : 'Nenhum projeto arquivado no momento.'
@@ -413,8 +447,23 @@ REGRAS E PERMISSÕES DO PERFIL DESTE USUÁRIO (COLABORADOR):
 Data e hora atual (Horário de Brasília): ${nowPtBr} (ISO: ${nowIso}).
 Hoje: ${todayIso}. Usuário logado: ${requesterProfile ? `@${requesterProfile.username} (${requesterProfile.full_name || requesterProfile.username})` : userId} (ID: ${userId}). Papel: ${userRoleDesc}. Projeto ativo ID: ${context.projectId || 'Nenhum'}.
 ${collaboratorRules}
-Projetos Ativos:
+Pastas e seus Status:
+${foldersMap}
+
+Projetos Ativos (e seus Status efetivos):
 ${projectsMap || 'Nenhum'}
+
+REGRAS DE STATUS DO HUB (Gantt, Lista, Kanban e Calendário):
+- Status padrão do sistema (8 colunas):
+  1. uncertain ("Incerto", #9CA3AF)
+  2. backlog ("Backlog", #6B7280)
+  3. todo ("A Fazer", #3B82F6)
+  4. in_progress ("Em Andamento", #D97706)
+  5. review ("Revisão", #8B5CF6)
+  6. financing ("Em Financiamento", #06B6D4)
+  7. funded ("Financiado", #84CC16)
+  8. done ("Concluído", #10B981)
+- Herança e precedência: Pasta > Projeto (sobrescrita). Alterar os status de uma PASTA aplica automaticamente a todos os projetos dentro dela que não tenham status próprios; alterar os status de um PROJETO sobrescreve os da pasta só para aquele projeto. Restaurar/limpar os status de um projeto faz ele voltar a herdar da pasta (ou do padrão do sistema).
 
 Projetos Arquivados:
 ${archivedProjectsMap || 'Nenhum projeto arquivado.'}
@@ -471,6 +520,18 @@ DIRETRIZES DE RESPOSTA E PODERES:
     action: delete_project, params: {
       "project_id"?: string,
       "project_name"?: string
+    }
+  - PERSONALIZAR STATUS DE PASTA OU PROJETO (update_statuses):
+    * REGRA OBRIGATÓRIA DE FOLLOW-UP ANTES DE EXECUTAR:
+      Sempre que o usuário pedir para alterar, criar, remover ou configurar status de uma pasta ou projeto e houver QUALQUER dúvida ou falta de detalhe (ex: se quer aplicar na PASTA inteira ou só em um PROJETO específico; qual a lista exata e ordem dos status desejados; quais status padrão manter — especialmente se quer manter "Concluído" [done] no final; ou se quer restaurar para herdar da pasta/padrão), NÃO execute a ação ainda! Retorne action: { "type": "none" } e faça perguntas objetivas de follow-up (sugerindo inclusive uma proposta pronta de status para ele confirmar).
+      Só execute update_statuses quando o usuário já tiver especificado/confirmado todos os detalhes com clareza.
+      Colaboradores não têm permissão para alterar status de pastas/projetos.
+    action: update_statuses, params: {
+      "target_type": "folder" | "project",
+      "target_id"?: string,
+      "target_name"?: string,
+      "restore_default"?: boolean (true para remover personalização e voltar a herdar da pasta / padrão do sistema),
+      "statuses"?: Array<{ "id"?: string, "label": string, "color"?: string }>
     }
   - ARQUIVAR OU DESARQUIVAR PROJETO (archive_project):
     action: archive_project, params: {
@@ -2185,6 +2246,115 @@ FORMATO OBRIGATÓRIO (JSON puro):
           success: true,
           notification: createdNotif,
         }
+      } else if (action.type === 'update_statuses') {
+        if (isCollaborator) {
+          actionResult = {
+            success: false,
+            error: 'Colaboradores não têm permissão para alterar status de pastas ou projetos.',
+          }
+        } else {
+          const targetType = params.target_type === 'folder' ? 'folder' : 'project'
+          const targetIdParam = typeof params.target_id === 'string' ? params.target_id.trim() : ''
+          const targetNameParam = typeof params.target_name === 'string' ? params.target_name.trim().toLowerCase() : ''
+          const restoreDefault = params.restore_default === true
+
+          const BUILTIN_BY_LABEL: Record<string, { id: string; color: string }> = {
+            incerto: { id: 'uncertain', color: '#9CA3AF' },
+            backlog: { id: 'backlog', color: '#6B7280' },
+            'a fazer': { id: 'todo', color: '#3B82F6' },
+            'em andamento': { id: 'in_progress', color: '#D97706' },
+            revisao: { id: 'review', color: '#8B5CF6' },
+            'em financiamento': { id: 'financing', color: '#06B6D4' },
+            financiado: { id: 'funded', color: '#84CC16' },
+            concluido: { id: 'done', color: '#10B981' },
+          }
+          const DEFAULT_PALETTE = ['#6B7280', '#3B82F6', '#D97706', '#8B5CF6', '#06B6D4', '#10B981', '#EC4899', '#EF4444']
+          const normalizeKey = (s: string) =>
+            s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+
+          let nextStatuses: Array<{ id: string; label: string; color: string }> | null = null
+          if (!restoreDefault) {
+            const rawList = Array.isArray(params.statuses) ? params.statuses : []
+            const usedIds = new Set<string>()
+            nextStatuses = rawList
+              .filter((item): item is { id?: string; label: string; color?: string } =>
+                Boolean(item && typeof item.label === 'string' && item.label.trim()),
+              )
+              .map((item, idx) => {
+                const label = item.label.trim()
+                const builtIn = BUILTIN_BY_LABEL[normalizeKey(label)]
+                let id = (typeof item.id === 'string' && item.id.trim()) || builtIn?.id || ''
+                if (!id) {
+                  id = normalizeKey(label).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || `status_${idx + 1}`
+                }
+                if (usedIds.has(id)) {
+                  id = `${id}_${idx + 1}`
+                }
+                usedIds.add(id)
+                const rawColor = typeof item.color === 'string' ? item.color.trim() : ''
+                const color = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+                  ? rawColor
+                  : (builtIn?.color ?? DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length])
+                return { id, label, color }
+              })
+
+            if (nextStatuses.length === 0) {
+              actionResult = { success: false, error: 'Lista de status vazia.' }
+            }
+          }
+
+          if (!actionResult) {
+            if (targetType === 'folder') {
+              const folder = (allFolders ?? []).find(
+                (f) =>
+                  (targetIdParam && f.id === targetIdParam) ||
+                  (targetNameParam && f.name.toLowerCase().includes(targetNameParam)),
+              )
+              if (!folder) {
+                actionResult = { success: false, error: `Pasta "${params.target_name || targetIdParam}" não encontrada.` }
+              } else {
+                const { error: updErr } = await admin
+                  .from('project_folders')
+                  .update({ kanban_statuses: nextStatuses })
+                  .eq('id', folder.id)
+                if (updErr) {
+                  actionResult = { success: false, error: updErr.message }
+                } else {
+                  actionResult = {
+                    success: true,
+                    target_type: 'folder',
+                    target_name: folder.name,
+                    statuses: nextStatuses,
+                  }
+                }
+              }
+            } else {
+              const proj = projects.find(
+                (p) =>
+                  (targetIdParam && p.id === targetIdParam) ||
+                  (targetNameParam && p.name.toLowerCase().includes(targetNameParam)),
+              )
+              if (!proj) {
+                actionResult = { success: false, error: `Projeto "${params.target_name || targetIdParam}" não encontrado.` }
+              } else {
+                const { error: updErr } = await admin
+                  .from('projects')
+                  .update({ kanban_statuses: nextStatuses })
+                  .eq('id', proj.id)
+                if (updErr) {
+                  actionResult = { success: false, error: updErr.message }
+                } else {
+                  actionResult = {
+                    success: true,
+                    target_type: 'project',
+                    target_name: proj.name,
+                    statuses: nextStatuses,
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
 
@@ -2205,6 +2375,8 @@ FORMATO OBRIGATÓRIO (JSON puro):
               ? 'Projeto excluído com sucesso.'
               : aiParsed.action?.type === 'archive_project'
                 ? 'Status do projeto atualizado com sucesso.'
+                : aiParsed.action?.type === 'update_statuses'
+                  ? 'Status configurados com sucesso.'
                 : aiParsed.action?.type === 'create_vendor'
                   ? 'Fornecedor/colaborador cadastrado com sucesso.'
                   : aiParsed.action?.type === 'create_link'
