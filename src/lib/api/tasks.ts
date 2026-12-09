@@ -313,20 +313,18 @@ export async function emptyTrash(): Promise<{ error: string | null }> {
 }
 
 /**
- * Remove lembretes de vencimento pendentes de tarefas concluídas.
+ * Remove todas as notificações vinculadas a tarefas concluídas.
  * Best-effort: nunca quebra a mudança de status.
  */
-async function clearDueReminders(taskIds: string[]): Promise<void> {
+async function clearTaskNotifications(taskIds: string[]): Promise<void> {
   if (taskIds.length === 0) return
   try {
     await supabase
       .from('notifications')
       .delete()
       .in('task_id', taskIds)
-      .eq('type', 'due_date_reminder')
-      .eq('read', false)
   } catch {
-    // ignora — RLS pode não permitir; o sino continua funcional
+    // ignora — o trigger do banco também garante a limpeza
   }
 }
 
@@ -410,8 +408,8 @@ export async function moveTaskStatus(
   }
 
   if (status === 'done') {
-    // Tarefa concluída: limpa lembretes de vencimento pendentes dela
-    // (e das subtarefas/pai concluídos junto) para não notificar depois.
+    // Tarefa concluída: remove todas as notificações dela (e das
+    // subtarefas/pai concluídos junto) para não deixar itens obsoletos no sino.
     const doneIds = [id]
     try {
       const { data: kids } = await supabase
@@ -432,6 +430,6 @@ export async function moveTaskStatus(
     } catch {
       // ignora
     }
-    await clearDueReminders(doneIds)
+    await clearTaskNotifications(doneIds)
   }
 }

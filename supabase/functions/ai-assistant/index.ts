@@ -1204,8 +1204,8 @@ FORMATO OBRIGATÓRIO (JSON puro):
       )
     }
 
-    // Remove lembretes de vencimento pendentes de tarefas concluídas.
-    async function clearDueRemindersFor(taskIds: string[]): Promise<void> {
+    // Remove todas as notificações vinculadas a tarefas concluídas.
+    async function clearTaskNotifications(taskIds: string[]): Promise<void> {
       const ids = [...new Set(taskIds.filter(Boolean))]
       if (ids.length === 0) return
       try {
@@ -1213,8 +1213,6 @@ FORMATO OBRIGATÓRIO (JSON puro):
           .from('notifications')
           .delete()
           .in('task_id', ids)
-          .eq('type', 'due_date_reminder')
-          .eq('read', false)
       } catch {
         // best-effort
       }
@@ -1741,7 +1739,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
 
           const { data: updated } = await query.select('id')
           if (normTarget === 'done') {
-            await clearDueRemindersFor(
+            await clearTaskNotifications(
               ((updated ?? []) as Array<{ id: string }>).map((t) => t.id),
             )
           }
@@ -2033,7 +2031,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
             actionResult = { success: false, error: updateErr.message }
           } else {
             if ((patch.status as string) === 'done') {
-              await clearDueRemindersFor([taskId])
+          await clearTaskNotifications([taskId])
             }
             actionResult = { success: true, task: updated }
           }
@@ -2124,7 +2122,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
             return normalizeStatus(wanted?.status) === 'done' || t.status === 'done'
           })
           .map((t) => t.id)
-        await clearDueRemindersFor(doneIds)
+        await clearTaskNotifications(doneIds)
         if (updatedList.length === 0) {
           return json({
             reply: 'Não encontrei as tarefas informadas para atualizar. Verifique os títulos e tente de novo.',
