@@ -370,7 +370,10 @@ export default function GanttView({
   const tableRef = useRef<HTMLDivElement>(null)
   const ganttInstanceRef = useRef<Gantt | null>(null)
   const lastZoomRef = useRef<string | null>(null)
-  const isSyncingScroll = useRef(false)
+  // Identifica qual viewport iniciou a sincronização. Sem essa origem, ao
+  // chegar ao fim a timeline pode devolver um scrollTop ligeiramente menor
+  // (por ter um limite diferente) e disputar cada evento de wheel da tabela.
+  const scrollSyncSourceRef = useRef<'table' | 'gantt' | null>(null)
   const isInteractingRef = useRef(false)
   const pendingChangeRef = useRef<{ taskId: string; start: string; due: string } | null>(null)
   // Abre/fecha o menu de contexto por coords (usado também pelas barras).
@@ -816,19 +819,23 @@ export default function GanttView({
 
   // Sincronia vertical tabela <-> timeline (só refs, seguro em closures antigas).
   function syncGanttToTable() {
-    if (isSyncingScroll.current) return
-    isSyncingScroll.current = true
+    if (scrollSyncSourceRef.current === 'gantt') return
+    scrollSyncSourceRef.current = 'table'
     const gContainer = wrapperRef.current?.querySelector('.gantt-container') as HTMLElement | null
     if (gContainer && tableRef.current) gContainer.scrollTop = tableRef.current.scrollTop
-    requestAnimationFrame(() => { isSyncingScroll.current = false })
+    requestAnimationFrame(() => {
+      if (scrollSyncSourceRef.current === 'table') scrollSyncSourceRef.current = null
+    })
   }
 
   function syncTableToGantt() {
-    if (isSyncingScroll.current) return
-    isSyncingScroll.current = true
+    if (scrollSyncSourceRef.current === 'table') return
+    scrollSyncSourceRef.current = 'gantt'
     const gContainer = wrapperRef.current?.querySelector('.gantt-container') as HTMLElement | null
     if (tableRef.current && gContainer) tableRef.current.scrollTop = gContainer.scrollTop
-    requestAnimationFrame(() => { isSyncingScroll.current = false })
+    requestAnimationFrame(() => {
+      if (scrollSyncSourceRef.current === 'gantt') scrollSyncSourceRef.current = null
+    })
   }
 
   function destroyGanttInstance() {
