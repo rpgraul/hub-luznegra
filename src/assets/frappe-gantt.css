@@ -54,6 +54,7 @@ html[data-theme='dark'],
   position: relative;
   overflow-x: auto !important;
   overflow-y: auto !important;
+  scroll-behavior: smooth;
   font-size: 11px;
   height: 100% !important;
   max-height: 100% !important;
@@ -61,6 +62,10 @@ html[data-theme='dark'],
   border-radius: 0;
   isolation: isolate;
   background-color: var(--g-header-background);
+}
+
+.gantt-table-scroll {
+  scroll-behavior: smooth;
 }
 
 .gantt-container .popup-wrapper {
