@@ -54,10 +54,6 @@ html[data-theme='dark'],
   position: relative;
   overflow-x: auto !important;
   overflow-y: auto !important;
-  /* O scroll da lista precisa acompanhar cada evento do mouse sem animação.
-     Uma animação aqui fica especialmente perceptível no fim da lista, onde
-     a tabela e a timeline sincronizam a posição vertical. */
-  scroll-behavior: auto !important;
   font-size: 11px;
   height: 100% !important;
   max-height: 100% !important;
@@ -65,10 +61,6 @@ html[data-theme='dark'],
   border-radius: 0;
   isolation: isolate;
   background-color: var(--g-header-background);
-}
-
-.gantt-table-scroll {
-  scroll-behavior: auto !important;
 }
 
 .gantt-container .popup-wrapper {

@@ -370,10 +370,6 @@ export default function GanttView({
   const tableRef = useRef<HTMLDivElement>(null)
   const ganttInstanceRef = useRef<Gantt | null>(null)
   const lastZoomRef = useRef<string | null>(null)
-  // Identifica qual viewport iniciou a sincronização. Sem essa origem, ao
-  // chegar ao fim a timeline pode devolver um scrollTop ligeiramente menor
-  // (por ter um limite diferente) e disputar cada evento de wheel da tabela.
-  const scrollSyncSourceRef = useRef<'table' | 'gantt' | null>(null)
   const isInteractingRef = useRef(false)
   const pendingChangeRef = useRef<{ taskId: string; start: string; due: string } | null>(null)
   // Abre/fecha o menu de contexto por coords (usado também pelas barras).
@@ -668,25 +664,6 @@ export default function GanttView({
     }
   }, [commitPendingDateChange])
 
-  const scrollToToday = useCallback((smooth = true) => {
-    const wrapper = wrapperRef.current
-    if (!wrapper) return
-    const container = wrapper.querySelector('.gantt-container') as HTMLElement | null
-    if (!container) return
-    const todayEl = container.querySelector('.current-highlight, .current-ball-highlight') as HTMLElement | null
-    if (todayEl) {
-      const targetLeft = Math.max(0, todayEl.offsetLeft - 120)
-      container.scrollTo({ left: targetLeft, behavior: smooth ? 'smooth' : 'auto' })
-      return
-    }
-    if (ganttInstanceRef.current) {
-      try {
-        const instance = ganttInstanceRef.current as unknown as { scroll_current?: () => void }
-        instance.scroll_current?.()
-      } catch { /* ignore */ }
-    }
-  }, [])
-
   const handleZoomIn = useCallback(() => setZoomIndex((prev) => Math.max(0, prev - 1)), [])
   const handleZoomOut = useCallback(() => setZoomIndex((prev) => Math.min(ZOOM_CONFIGS.length - 1, prev + 1)), [])
 
@@ -817,27 +794,6 @@ export default function GanttView({
   onOpenTaskRef.current = onOpenTask
   ganttTasksRef.current = ganttTasks
 
-  // Sincronia vertical tabela <-> timeline (só refs, seguro em closures antigas).
-  function syncGanttToTable() {
-    if (scrollSyncSourceRef.current === 'gantt') return
-    scrollSyncSourceRef.current = 'table'
-    const gContainer = wrapperRef.current?.querySelector('.gantt-container') as HTMLElement | null
-    if (gContainer && tableRef.current) gContainer.scrollTop = tableRef.current.scrollTop
-    requestAnimationFrame(() => {
-      if (scrollSyncSourceRef.current === 'table') scrollSyncSourceRef.current = null
-    })
-  }
-
-  function syncTableToGantt() {
-    if (scrollSyncSourceRef.current === 'table') return
-    scrollSyncSourceRef.current = 'gantt'
-    const gContainer = wrapperRef.current?.querySelector('.gantt-container') as HTMLElement | null
-    if (tableRef.current && gContainer) tableRef.current.scrollTop = gContainer.scrollTop
-    requestAnimationFrame(() => {
-      if (scrollSyncSourceRef.current === 'gantt') scrollSyncSourceRef.current = null
-    })
-  }
-
   function destroyGanttInstance() {
     const instance = ganttInstanceRef.current
     ganttInstanceRef.current = null
@@ -964,39 +920,6 @@ export default function GanttView({
       wrapper.removeEventListener('mousedown', handleTimelineMouseDown)
       wrapper.removeEventListener('dblclick', handleDoubleClick)
       wrapper.removeEventListener('contextmenu', handleContextMenuNative)
-    }
-  }, [])
-
-  // Scroll da tabela -> timeline. A tabela REMONTA ao alternar exibir/ocultar
-  // (render condicional), então o listener precisa ser re-anexado no toggle —
-  // com deps [] ele morria junto com o elemento antigo.
-  useEffect(() => {
-    const tableEl = tableRef.current
-    if (!tableEl) return
-    tableEl.addEventListener('scroll', syncGanttToTable, { passive: true })
-    return () => {
-      tableEl.removeEventListener('scroll', syncGanttToTable)
-    }
-  }, [showTable])
-
-  // Scroll da timeline -> tabela. O `.gantt-container` é recriado a cada
-  // rebuild da timeline, então o listener não pode viver nele: no caminho de
-  // refresh (só os dados mudam) o antigo attach nunca era re-executado e a
-  // tabela parava de seguir a timeline após a 1ª atualização de dados.
-  // Em CAPTURE no wrapper — div estável, sempre montada — o scroll de
-  // qualquer `.gantt-container` descendente é capturado (scroll não borbulha,
-  // mas propaga na captura), sobrevivendo a rebuilds, refreshes e zoom.
-  useEffect(() => {
-    const wrapper = wrapperRef.current
-    if (!wrapper) return
-    function onWrapperScroll(e: Event) {
-      const target = e.target as HTMLElement | null
-      if (!target?.classList.contains('gantt-container')) return
-      syncTableToGantt()
-    }
-    wrapper.addEventListener('scroll', onWrapperScroll, { capture: true, passive: true })
-    return () => {
-      wrapper.removeEventListener('scroll', onWrapperScroll, { capture: true })
     }
   }, [])
 
@@ -1141,120 +1064,7 @@ export default function GanttView({
       ganttContainer.style.maxHeight = '100%'
     }
 
-    const tableEl = tableRef.current
-    // O listener de scroll (timeline -> tabela) agora vive no wrapper, em
-    // fase de captura — ver efeito dedicado acima. Aqui só sincroniza a
-    // posição vertical inicial após construir a timeline.
-    if (ganttContainer && tableEl) ganttContainer.scrollTop = tableEl.scrollTop
-
-    const timer = setTimeout(() => scrollToToday(false), 60)
-
-    return () => {
-      clearTimeout(timer)
-    }
-  }, [ganttTasks, currentZoom, scrollToToday, showTable])
-
-  // Zoom & Pan
-  useEffect(() => {
-    const wrapper = wrapperRef.current
-    const table = tableRef.current
-    if (!wrapper) return
-
-    let lastZoomTime = 0
-    let isPanning = false
-    let startX = 0
-    let startY = 0
-    let scrollStartLeft = 0
-    let scrollStartTop = 0
-
-    function handleWheel(e: WheelEvent) {
-      const container = wrapper?.querySelector('.gantt-container') as HTMLElement | null
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault()
-        const now = Date.now()
-        if (now - lastZoomTime < 140) return
-        lastZoomTime = now
-        if (e.deltaY < 0) handleZoomIn()
-        else if (e.deltaY > 0) handleZoomOut()
-      } else if (e.shiftKey) {
-        if (container) { e.preventDefault(); container.scrollLeft += e.deltaY || e.deltaX }
-      } else if (table && e.currentTarget === table && e.deltaY !== 0) {
-        // A tabela é a viewport vertical principal. Aplicar o delta
-        // diretamente evita que a sincronização com o SVG altere/clamp a
-        // posição a cada evento quando o cursor chega perto do fim.
-        e.preventDefault()
-        const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? 16
-          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? table.clientHeight
-            : 1
-        table.scrollTop += e.deltaY * unit
-      }
-    }
-
-    function handleMouseDown(e: MouseEvent) {
-      if (e.button === 1 || (e.button === 0 && (e.altKey || e.ctrlKey || e.metaKey))) {
-        e.preventDefault()
-        e.stopPropagation()
-        const container = wrapper?.querySelector('.gantt-container') as HTMLElement | null
-        isPanning = true
-        startX = e.clientX
-        startY = e.clientY
-        scrollStartLeft = container ? container.scrollLeft : 0
-        scrollStartTop = table ? table.scrollTop : 0
-        document.body.style.cursor = 'grabbing'
-        document.body.style.userSelect = 'none'
-      }
-    }
-
-    function handleMouseMove(e: MouseEvent) {
-      if (!isPanning) return
-      e.preventDefault()
-      const container = wrapper?.querySelector('.gantt-container') as HTMLElement | null
-      const dx = e.clientX - startX
-      const dy = e.clientY - startY
-      if (container) { container.scrollLeft = scrollStartLeft - dx; container.scrollTop = scrollStartTop - dy }
-      if (table) table.scrollTop = scrollStartTop - dy
-    }
-
-    function handleMouseUp(e: MouseEvent) {
-      if (isPanning && (e.button === 1 || e.button === 0)) {
-        isPanning = false
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-      }
-    }
-
-    function handleAuxClick(e: MouseEvent) {
-      if (e.button === 1) e.preventDefault()
-    }
-
-    wrapper.addEventListener('wheel', handleWheel, { passive: false })
-    wrapper.addEventListener('mousedown', handleMouseDown)
-    wrapper.addEventListener('auxclick', handleAuxClick)
-    window.addEventListener('mousemove', handleMouseMove, { passive: false })
-    window.addEventListener('mouseup', handleMouseUp)
-    if (table) {
-      table.addEventListener('wheel', handleWheel, { passive: false })
-      table.addEventListener('mousedown', handleMouseDown)
-      table.addEventListener('auxclick', handleAuxClick)
-    }
-
-    return () => {
-      wrapper.removeEventListener('wheel', handleWheel)
-      wrapper.removeEventListener('mousedown', handleMouseDown)
-      wrapper.removeEventListener('auxclick', handleAuxClick)
-      window.removeEventListener('mousemove', handleMouseMove)
-      window.removeEventListener('mouseup', handleMouseUp)
-      if (table) {
-        table.removeEventListener('wheel', handleWheel)
-        table.removeEventListener('mousedown', handleMouseDown)
-        table.removeEventListener('auxclick', handleAuxClick)
-      }
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-  }, [handleZoomIn, handleZoomOut])
+  }, [ganttTasks, currentZoom, showTable])
 
   function handleDateChange(task: Task, field: 'start_date' | 'due_date', value: string) {
     const next = value || null
@@ -1670,10 +1480,6 @@ export default function GanttView({
               <i className="fa-solid fa-magnifying-glass-minus text-[11px]" />
             </button>
           </div>
-          <Button size="sm" variant="outline" aria-label="Rolar para Hoje" className="h-7 gap-1.5 border-primary/40 bg-primary/5 px-2.5 text-xs font-semibold text-primary hover:bg-primary/10" onPress={() => scrollToToday(true)}>
-            <i className="fa-solid fa-calendar-day text-xs" />
-            <span>Hoje</span>
-          </Button>
         </div>
       </div>
 
@@ -1689,7 +1495,7 @@ export default function GanttView({
             <div
               ref={tableRef}
               style={{ width: tableWidth }}
-              className="gantt-table-scroll max-w-[62vw] shrink-0 overflow-y-auto overflow-x-hidden border-r border-border bg-background select-text pb-0.5"
+              className="max-w-[62vw] shrink-0 overflow-y-auto overflow-x-hidden border-r border-border bg-background select-text pb-0.5"
             >
               <table className="w-full table-fixed border-collapse text-xs">
                 <thead>
