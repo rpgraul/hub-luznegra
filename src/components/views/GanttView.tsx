@@ -1671,7 +1671,7 @@ export default function GanttView({
             <div
               ref={tableRef}
               style={{ width: tableWidth }}
-              className="max-w-[62vw] shrink-0 overflow-y-auto overflow-x-hidden border-r border-border bg-background select-text pb-0.5"
+              className="gantt-table-scroll max-w-[62vw] shrink-0 overflow-y-auto overflow-x-hidden border-r border-border bg-background select-text pb-0.5"
             >
               <table className="w-full table-fixed border-collapse text-xs">
                 <thead>
