@@ -1178,6 +1178,17 @@ export default function GanttView({
         else if (e.deltaY > 0) handleZoomOut()
       } else if (e.shiftKey) {
         if (container) { e.preventDefault(); container.scrollLeft += e.deltaY || e.deltaX }
+      } else if (table && e.currentTarget === table && e.deltaY !== 0) {
+        // A tabela é a viewport vertical principal. Aplicar o delta
+        // diretamente evita que a sincronização com o SVG altere/clamp a
+        // posição a cada evento quando o cursor chega perto do fim.
+        e.preventDefault()
+        const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? 16
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? table.clientHeight
+            : 1
+        table.scrollTop += e.deltaY * unit
       }
     }
 
