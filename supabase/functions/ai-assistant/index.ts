@@ -1161,13 +1161,23 @@ FORMATO OBRIGATÓRIO (JSON puro):
       return null
     }
 
-    function resolveMemberIds(identifier: unknown): string[] {
-      const values = Array.isArray(identifier)
+    function memberIdentifierValues(identifier: unknown): unknown[] {
+      return Array.isArray(identifier)
         ? identifier
         : typeof identifier === 'string'
           ? identifier.split(/\s*(?:,|;|\be\b)\s*/i).filter(Boolean)
           : []
-      return [...new Set(values.map(resolveMemberId).filter((id): id is string => Boolean(id)))]
+    }
+
+    function resolveMemberIds(identifier: unknown): string[] {
+      return [...new Set(memberIdentifierValues(identifier)
+        .map(resolveMemberId)
+        .filter((id): id is string => Boolean(id)))]
+    }
+
+    function hasUnknownMembers(identifier: unknown): boolean {
+      const values = memberIdentifierValues(identifier)
+      return values.length > 0 && values.some((value) => !resolveMemberId(value))
     }
 
     function hasAssigneeInput(params: Record<string, unknown>): boolean {
@@ -1427,15 +1437,21 @@ FORMATO OBRIGATÓRIO (JSON puro):
             if (!stTitle) return null
             const stDue = isObj ? normalizeDate((st as Record<string, unknown>).due_date) : null
             const stStart = isObj ? normalizeDate((st as Record<string, unknown>).start_date) : null
-            const stAssigned = isObj
-              ? resolveMemberId((st as Record<string, unknown>).assigned_to) || parent.assigned_to
-              : parent.assigned_to
+            const stObject = isObj ? st as Record<string, unknown> : null
+            const stAssigneeInput = stObject && hasAssigneeInput(stObject)
+              ? assigneeInput(stObject)
+              : undefined
+            if (stAssigneeInput !== undefined && hasUnknownMembers(stAssigneeInput)) return null
+            const stAssignedIds = stAssigneeInput === undefined
+              ? (parent.assigned_to ? [parent.assigned_to] : [])
+              : resolveMemberIds(stAssigneeInput)
+            const stAssigned = stAssignedIds[0] ?? null
             return {
               title: stTitle,
               project_id: parent.project_id,
               parent_id: parent.id,
               assigned_to: stAssigned,
-              assignees: stAssigned ? [stAssigned] : null,
+              assignees: stAssignedIds.length > 0 ? stAssignedIds : null,
               due_date: stDue || parent.due_date,
               start_date: stStart,
               priority: normalizePriority(parent.priority),
@@ -1545,8 +1561,8 @@ FORMATO OBRIGATÓRIO (JSON puro):
             const assigneeIds = requestedAssignees === undefined
               ? [userId]
               : resolveMemberIds(requestedAssignees)
-            if (requestedAssignees !== undefined && assigneeIds.length === 0) {
-              insertErrors.push(`Não encontrei o responsável informado para "${String(item.title)}".`)
+            if (requestedAssignees !== undefined && hasUnknownMembers(requestedAssignees)) {
+              insertErrors.push(`Não encontrei uma das pessoas informadas para "${String(item.title)}".`)
               continue
             }
             const assignedUser = assigneeIds[0] ?? null
@@ -1557,7 +1573,10 @@ FORMATO OBRIGATÓRIO (JSON puro):
               .from('tasks')
               .insert({
                 title: String(item.title),
-                project_id: (item.project_id as string) || projectIdToUse,
+                // O projeto já foi resolvido e validado acima. Nunca aceite
+                // project_id vindo de um item da IA, pois isso permitiria
+                // contornar a checagem de projetos acessíveis.
+                project_id: projectIdToUse,
                 priority: normalizePriority(item.priority ?? params.priority),
                 status: normalizeStatus(item.status) ?? 'todo',
                 assigned_to: assignedUser,
@@ -1634,7 +1653,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
           }
 
           actionResult = {
-            success: subtasksFailed === 0,
+            success: subtasksFailed === 0 && insertErrors.length === 0,
             count: createdTasks.length,
             tasks: createdTasks,
             subtasksCreated,
@@ -1986,9 +2005,9 @@ FORMATO OBRIGATÓRIO (JSON puro):
           if (hasAssigneeInput(params)) {
             const assignedParam = assigneeInput(params)
             const assigneeIds = resolveMemberIds(assignedParam)
-            if (assigneeIds.length === 0 && assignedParam !== null) {
+            if (hasUnknownMembers(assignedParam)) {
               return json({
-                reply: `Não encontrei o responsável informado. Confira o username, nome ou e-mail e tente novamente.`,
+                reply: `Não encontrei uma das pessoas informadas. Confira os usernames, nomes ou e-mails e tente novamente.`,
                 action: { type: 'none' },
               })
             }
@@ -2076,7 +2095,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
             if (hasAssigneeInput(item)) {
               const assignedParam = assigneeInput(item)
               const assigneeIds = resolveMemberIds(assignedParam)
-              if (assigneeIds.length === 0 && assignedParam !== null) continue
+              if (hasUnknownMembers(assignedParam)) continue
               patch.assigned_to = assigneeIds[0] ?? null
               patch.assignees = assigneeIds.length > 0 ? assigneeIds : null
             }
@@ -2166,7 +2185,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
             action: { type: 'none' },
           })
         }
-      } else if (type === 'create_user' && params.email && params.username) {
+      } else if (type === 'create_user') {
         if (!isUserAdmin) {
           return json({
             reply: 'Apenas administradores têm permissão para criar contas de usuário.',
@@ -2176,6 +2195,26 @@ FORMATO OBRIGATÓRIO (JSON puro):
 
         const cleanUsername = String(params.username).replace(/^@/, '').toLowerCase().trim()
         const defaultPassword = (params.password as string) || 'Hub@123456'
+        const email = String(params.email || '').trim().toLowerCase()
+        const requestedRole = String(params.role || 'member').toLowerCase()
+        if (!email || !email.includes('@') || !cleanUsername || cleanUsername.length < 3 || /\s/.test(cleanUsername)) {
+          return json({
+            reply: 'Para criar o usuário, informe um e-mail válido e um username com pelo menos 3 caracteres e sem espaços.',
+            action: { type: 'none' },
+          })
+        }
+        if (defaultPassword.length < 6) {
+          return json({
+            reply: 'A senha do novo usuário deve ter pelo menos 6 caracteres.',
+            action: { type: 'none' },
+          })
+        }
+        if (!['admin', 'member', 'collaborator'].includes(requestedRole)) {
+          return json({
+            reply: 'Perfil inválido. Use admin, member ou collaborator.',
+            action: { type: 'none' },
+          })
+        }
 
         const { data: existing } = await admin
           .from('profiles')
@@ -2191,7 +2230,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
         }
 
         const { data: createdAuth, error: createAuthError } = await admin.auth.admin.createUser({
-          email: params.email as string,
+          email,
           password: defaultPassword,
           email_confirm: true,
           user_metadata: { full_name: params.full_name || cleanUsername },
@@ -2205,16 +2244,23 @@ FORMATO OBRIGATÓRIO (JSON puro):
         }
 
         if (createdAuth?.user) {
-          await admin.from('profiles').upsert({
+          const { error: profileError } = await admin.from('profiles').insert({
             id: createdAuth.user.id,
             username: cleanUsername,
             full_name: (params.full_name as string) || cleanUsername,
-            role: (params.role as 'admin' | 'member' | 'collaborator') || 'member',
+            role: requestedRole,
           })
+          if (profileError) {
+            await admin.auth.admin.deleteUser(createdAuth.user.id)
+            return json({
+              reply: `Não consegui concluir o perfil do usuário: ${profileError.message}`,
+              action: { type: 'none' },
+            })
+          }
           actionResult = {
             success: true,
             username: cleanUsername,
-            email: params.email,
+            email,
             password: defaultPassword,
           }
         }
