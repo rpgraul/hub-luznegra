@@ -444,6 +444,8 @@ export default function AIAssistantModal({
         void queryClient.invalidateQueries({ queryKey: ['hub_documents'] })
         void queryClient.invalidateQueries({ queryKey: ['hub_vendors'] })
         void queryClient.invalidateQueries({ queryKey: ['vendors'] })
+        void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
+        void queryClient.invalidateQueries({ queryKey: ['project-members'] })
         const assessment = assessAction(response)
         // Log estruturado para diagnosticar falsos positivos/negativos.
         console.debug('[ai-assistant] action:', response.action.type, 'result:', response.actionResult)
