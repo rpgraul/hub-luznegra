@@ -556,6 +556,7 @@ DIRETRIZES DE RESPOSTA E PODERES:
       "task_id"?: string (ID real da tarefa se identificado),
       "task_title"?: string (título da tarefa para localização),
       "assigned_to"?: string (username, nome, ou @username do responsável),
+      "assignees"?: string[] (lista de usernames, nomes, e-mails ou IDs; use quando houver mais de um responsável),
       "status"?: "uncertain" | "backlog" | "todo" | "in_progress" | "review" | "financing" | "funded" | "done",
       "priority"?: "urgent" | "high" | "medium" | "low",
       "categories"?: string[] (ex: ["ig", "rpg"]),
@@ -566,10 +567,11 @@ DIRETRIZES DE RESPOSTA E PODERES:
     Quando o usuário pedir para sequenciar ou ajustar prazos/responsáveis de múltiplas tarefas:
     action: update_tasks, params: {
       "tasks": [
-        {
-          "task_id"?: string,
-          "task_title"?: string,
-          "assigned_to"?: string,
+         {
+           "task_id"?: string,
+           "task_title"?: string,
+           "assigned_to"?: string,
+           "assignees"?: string[],
           "status"?: "uncertain" | "backlog" | "todo" | "in_progress" | "review" | "financing" | "funded" | "done",
           "priority"?: "urgent" | "high" | "medium" | "low",
           "categories"?: string[],
@@ -582,6 +584,7 @@ DIRETRIZES DE RESPOSTA E PODERES:
     action: create_task, params: {
       "title": string,
       "assigned_to"?: string (username ou nome do membro),
+      "assignees"?: string[] (lista de usernames, nomes, e-mails ou IDs das pessoas da tarefa),
       "priority"?: "urgent" | "high" | "medium" | "low",
       "categories"?: string[] (ex: ["ig", "rpg"]),
       "due_date"?: "YYYY-MM-DD",
@@ -592,6 +595,13 @@ DIRETRIZES DE RESPOSTA E PODERES:
     }
     REGRA CRÍTICA PARA E-MAIL NA CRIAÇÃO: Se o usuário pedir para criar a tarefa E enviar e-mail (ex: "crie a tarefa X e me mande por e-mail"), NUNCA divida em dois turnos nem diga que só faz uma ação por vez! Utilize a ação "create_task" com "send_email": true. O sistema criará a tarefa e enviará o e-mail automaticamente na mesma execução.
     LIMITE: no máximo 20 subtarefas por resposta.
+    Se o usuário mencionar mais de uma pessoa, preencha "assignees" com todas elas e use a primeira como "assigned_to".
+    Nunca invente IDs, usernames ou nomes. Se uma pessoa não estiver na lista de membros, não execute a ação e explique quem não foi encontrado.
+  - CRIAR USUÁRIO (create_user, somente administrador):
+    Quando um administrador pedir para criar/cadastrar uma conta de usuário, use action: create_user, params:
+      { "email": string, "username": string, "full_name"?: string, "role"?: "admin" | "member" | "collaborator", "password"?: string }
+    Se faltar e-mail ou username, faça uma pergunta de esclarecimento e use action: none.
+    Usuários que não sejam administradores não podem executar essa ação.
   - EXCLUIR TAREFA OU SUBTAREFA (delete_task):
     Quando o usuário pedir para deletar ou excluir uma tarefa ou subtarefa:
     action: delete_task, params: {
@@ -635,7 +645,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
 {
   "reply": "Texto de resposta detalhado, relatório ou explicação sobre o que foi executado.",
   "action": {
-    "type": "update_task" | "update_tasks" | "create_task" | "create_project" | "delete_project" | "archive_project" | "create_link" | "create_vendor" | "send_email" | "send_notification" | "delete_task" | "duplicate_task" | "break_down_subtasks" | "none",
+    "type": "update_task" | "update_tasks" | "create_task" | "create_project" | "create_user" | "delete_project" | "archive_project" | "create_link" | "create_vendor" | "send_email" | "send_notification" | "delete_task" | "duplicate_task" | "break_down_subtasks" | "none",
     "params": { ... }
   }
 }`
@@ -1151,6 +1161,39 @@ FORMATO OBRIGATÓRIO (JSON puro):
       return null
     }
 
+    function resolveMemberIds(identifier: unknown): string[] {
+      const values = Array.isArray(identifier)
+        ? identifier
+        : typeof identifier === 'string'
+          ? identifier.split(/\s*(?:,|;|\be\b)\s*/i).filter(Boolean)
+          : []
+      return [...new Set(values.map(resolveMemberId).filter((id): id is string => Boolean(id)))]
+    }
+
+    function hasAssigneeInput(params: Record<string, unknown>): boolean {
+      return (
+        Object.prototype.hasOwnProperty.call(params, 'assignees') ||
+        Object.prototype.hasOwnProperty.call(params, 'assigned_to') ||
+        Object.prototype.hasOwnProperty.call(params, 'responsible') ||
+        Object.prototype.hasOwnProperty.call(params, 'assignee') ||
+        Object.prototype.hasOwnProperty.call(params, 'member') ||
+        Object.prototype.hasOwnProperty.call(params, 'user') ||
+        Object.prototype.hasOwnProperty.call(params, 'responsavel')
+      )
+    }
+
+    function assigneeInput(params: Record<string, unknown>): unknown {
+      if (Object.prototype.hasOwnProperty.call(params, 'assignees')) return params.assignees
+      return (
+        params.assigned_to ??
+        params.responsible ??
+        params.assignee ??
+        params.member ??
+        params.user ??
+        params.responsavel
+      )
+    }
+
     // Remove lembretes de vencimento pendentes de tarefas concluídas.
     async function clearDueRemindersFor(taskIds: string[]): Promise<void> {
       const ids = [...new Set(taskIds.filter(Boolean))]
@@ -1392,6 +1435,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
               project_id: parent.project_id,
               parent_id: parent.id,
               assigned_to: stAssigned,
+              assignees: stAssigned ? [stAssigned] : null,
               due_date: stDue || parent.due_date,
               start_date: stStart,
               priority: normalizePriority(parent.priority),
@@ -1494,7 +1538,18 @@ FORMATO OBRIGATÓRIO (JSON puro):
 
           for (const item of taskList) {
             if (!item.title) continue
-            const assignedUser = resolveMemberId(item.assigned_to || params.assigned_to) || userId
+            const itemAssigneeParams = { ...params, ...item }
+            const requestedAssignees = hasAssigneeInput(itemAssigneeParams)
+              ? assigneeInput(itemAssigneeParams)
+              : undefined
+            const assigneeIds = requestedAssignees === undefined
+              ? [userId]
+              : resolveMemberIds(requestedAssignees)
+            if (requestedAssignees !== undefined && assigneeIds.length === 0) {
+              insertErrors.push(`Não encontrei o responsável informado para "${String(item.title)}".`)
+              continue
+            }
+            const assignedUser = assigneeIds[0] ?? null
             const dueDate = normalizeDate(item.due_date || params.due_date)
             const startDate = normalizeDate(item.start_date || params.start_date)
 
@@ -1506,6 +1561,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
                 priority: normalizePriority(item.priority ?? params.priority),
                 status: normalizeStatus(item.status) ?? 'todo',
                 assigned_to: assignedUser,
+                assignees: assigneeIds.length > 0 ? assigneeIds : null,
                 due_date: dueDate,
                 start_date: startDate,
                 categories: Array.isArray(item.categories)
@@ -1839,7 +1895,12 @@ FORMATO OBRIGATÓRIO (JSON puro):
           const orig = found?.[0]
           if (orig) {
             const newTitle = (params.new_title as string) || `${orig.title} (Cópia)`
-            const assigned = params.assigned_to ? resolveMemberId(params.assigned_to) : orig.assigned_to
+            const duplicateAssignees = hasAssigneeInput(params)
+              ? resolveMemberIds(assigneeInput(params))
+              : (Array.isArray(orig.assignees) && orig.assignees.length > 0
+                ? orig.assignees
+                : orig.assigned_to ? [orig.assigned_to] : [])
+            const assigned = duplicateAssignees[0] ?? null
             const due = params.due_date ? normalizeDate(params.due_date) : orig.due_date
 
             const { data: dupTask } = await admin
@@ -1850,6 +1911,7 @@ FORMATO OBRIGATÓRIO (JSON puro):
                 priority: orig.priority,
                 status: 'todo',
                 assigned_to: assigned,
+                assignees: duplicateAssignees.length > 0 ? duplicateAssignees : null,
                 due_date: due,
                 created_by: userId,
               })
@@ -1921,15 +1983,17 @@ FORMATO OBRIGATÓRIO (JSON puro):
           if (params.priority !== undefined) patch.priority = normalizePriority(params.priority)
           if (params.title) patch.title = params.title
 
-          const assignedParam =
-            params.assigned_to ??
-            params.responsible ??
-            params.assignee ??
-            params.member ??
-            params.user ??
-            params.responsavel
-          if (assignedParam !== undefined) {
-            patch.assigned_to = resolveMemberId(assignedParam)
+          if (hasAssigneeInput(params)) {
+            const assignedParam = assigneeInput(params)
+            const assigneeIds = resolveMemberIds(assignedParam)
+            if (assigneeIds.length === 0 && assignedParam !== null) {
+              return json({
+                reply: `Não encontrei o responsável informado. Confira o username, nome ou e-mail e tente novamente.`,
+                action: { type: 'none' },
+              })
+            }
+            patch.assigned_to = assigneeIds[0] ?? null
+            patch.assignees = assigneeIds.length > 0 ? assigneeIds : null
           }
 
           if (params.due_date !== undefined) patch.due_date = normalizeDate(params.due_date)
@@ -2009,15 +2073,12 @@ FORMATO OBRIGATÓRIO (JSON puro):
             if (item.priority !== undefined) patch.priority = normalizePriority(item.priority)
             if (item.title) patch.title = item.title
 
-            const assignedParam =
-              item.assigned_to ??
-              item.responsible ??
-              item.assignee ??
-              item.member ??
-              item.user ??
-              item.responsavel
-            if (assignedParam !== undefined) {
-              patch.assigned_to = resolveMemberId(assignedParam)
+            if (hasAssigneeInput(item)) {
+              const assignedParam = assigneeInput(item)
+              const assigneeIds = resolveMemberIds(assignedParam)
+              if (assigneeIds.length === 0 && assignedParam !== null) continue
+              patch.assigned_to = assigneeIds[0] ?? null
+              patch.assignees = assigneeIds.length > 0 ? assigneeIds : null
             }
 
             if (item.due_date !== undefined) patch.due_date = normalizeDate(item.due_date)
